@@ -262,8 +262,9 @@ it. Recovery reads it.
   limit): `sliceflow` waits and retries; it does not count as the task
   failing. *Real* (checks or review fail): the counters and the ladder.
 - **Two kinds of state.** *History* (what happened to the slice) is in the
-  event log, in git. *Live* (which process runs, the last heartbeat) is
-  local in `.sliceflow/`, not in git, and never a source of truth.
+  event log, in git. *Live* (which process runs, the usage of a run) is
+  local, in a SQLite database in the repo's `.git/sliceflow/` folder (decided
+  2026-12-01, `agent-start` SD17), not in git, and never a source of truth.
 - **Time limits are per agent run, per role** (decided, the human). A
   worker, a reviewer, and a lead each have their own. Each fresh worker
   starts its own clock. Over a limit, a lead decides: continue, restart,
@@ -533,8 +534,7 @@ tools keep theirs outside too.
   - outputs print full, clickable paths.
 - Cleanup of worktrees left behind by a deleted repo: `git worktree prune`,
   later a `doctor` command. Watch path length on Windows.
-- `.sliceflow/` inside the repo holds only live state (1.8), never
-  worktrees.
+- `.git/sliceflow/` holds the live state of runs (1.8), never worktrees.
 
 **Reused, with setup** (decided, the human). A new worktree has only
 tracked files: no `.env`, no installed packages, and ports clash.
