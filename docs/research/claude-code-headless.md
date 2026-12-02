@@ -2,7 +2,7 @@
 
 Written 2026-11-30, for the slices `agent-start` and `agents`. Every item
 under "Measured" was run on one machine: Linux (WSL2), Claude Code
-2.1.332, with the Haiku and Sonnet 5.5 models and tiny prompts. Nothing
+2.1.332 (the later section of 2026-12-02 used 2.1.334), with the Haiku and Sonnet 5.5 models and tiny prompts. Nothing
 here was tested on macOS or Windows. Claude Code is not documented on
 these points, so run the probes again after a big update.
 
@@ -72,7 +72,8 @@ Measured, with a run that waited on `sleep 45` or `sleep 47`:
   so claude cannot do that.
 - `Pdeathsig` exists on Linux only. macOS needs another way. Not tested.
 - In Go, `Pdeathsig` follows the thread that started the child, not the
-  process. From memory, not tested.
+  process. Measured on 2026-12-02, see "SIGTERM, SIGINT, SIGKILL, and the
+  thread" below.
 
 ### A stop in the middle of a turn
 
@@ -87,7 +88,8 @@ Measured, with `sleep 30` running:
 - On SIGTERM claude interrupts the command, writes a last answer, and
   exits cleanly. The exit code 0 is the same as a normal end. An earlier
   trial gave 143, so the exit code alone cannot tell "finished" from
-  "stopped".
+  "stopped". On 2.1.334 SIGTERM gave 143 and no `result` event (see
+  "SIGTERM, SIGINT, SIGKILL, and the thread").
 - After SIGKILL the command (`sleep 30`) was still running. It was
   stopped by hand.
 
@@ -270,8 +272,9 @@ Measured, with `-p` and no one to answer a question:
 ## Not tested
 
 - macOS and Windows: everything above.
-- A detached job that claude's agent starts on purpose (`setsid`,
-  `nohup`): does it survive claude's SIGTERM?
+- A detached job that claude's agent starts on purpose: `setsid` was
+  measured (2026-12-01), `nohup` and a plain `&` on 2026-12-02. A double
+  fork was not.
 - The cost value in `model_usage_since_last_result`.
 - A session file for a run that failed at the start, for example a bad
   model.
@@ -354,9 +357,88 @@ and one in the background with `setsid` (`detached`).
 - So a process in the tree is "bound" to the agent, and a process that left the
   tree on purpose is "detached", and both ways of stopping treat them in that
   way. No subreaper was needed.
-- Not tested: detaching with `nohup` and no `setsid`, other ways to detach
-  (a double fork), jobs that change their own process group, containers, and
-  macOS (the tree would be read with `ps`, not `/proc`).
+- Not tested: other ways to detach (a double fork), jobs that change their
+  own process group, containers, and macOS (the tree would be read with
+  `ps`, not `/proc`). `nohup` and a plain `&` were measured later, see
+  "SIGTERM, SIGINT, SIGKILL, and the thread".
+
+## SIGTERM, SIGINT, SIGKILL, and the thread (2026-12-02)
+
+Measured on Linux (WSL2), Claude Code **2.1.334**, Haiku, in a scratch repo.
+The agent ran one Bash command that waits, and one second later we sent the
+signal to claude's process (claude was started with `Setsid` from a Python
+script, stdin closed, output to a file). Two runs for SIGTERM with the
+three-job command, two with the one-job command, one run of each other
+cell.
+
+The commands: **three jobs** = `nohup sleep 61 &` and `sleep 62 &` (both in
+the background) and `sleep 63` last; **one job** = `timeout 100 sleep 63`.
+
+| Signal to claude | Exit code | `result` event | Jobs after |
+|---|---|---|---|
+| SIGTERM (4 runs, same every time) | **143** | **none** | all gone: the foreground job and both background jobs (`nohup`, plain `&`) |
+| SIGINT (2 runs) | **0** | yes: `subtype: error_during_execution`, **`is_error: true`**, `terminal_reason: aborted_tools`, no result text | all gone |
+| SIGKILL (1 run) | -9 | none | **all three kept running**, orphaned |
+
+- **This differs from the 2026-11-30 table above** (SIGTERM: exit 0, a
+  `result` event). That table was measured on 2.1.332, with `sleep 30`. Here
+  SIGTERM gave exit 143 and no `result` in all 4 runs. The exit code and the
+  `result` event of a stopped agent depend on the version, so sliceflow must
+  not read them to tell "stopped". The supervisor already decides that by
+  itself: it knows it asked the agent to stop (`supervisor-stopped`).
+- **SIGINT ends with exit code 0 and an error result.** A reader that looks
+  at the exit code alone calls it `finished`. The rule `record-at-end`
+  (exit 0 **and** `is_error` false) is needed for this case. The `result`
+  event holds `is_error: true`, so the reader of the output must be built.
+- **Both SIGTERM and SIGINT stop the agent's jobs,** background ones too, as
+  long as they are in claude's tree. Only SIGKILL leaves them. This matches
+  the 2026-12-01 section: a job moved out of the tree with `setsid` is not
+  stopped by any signal.
+- **Usage after each signal** (checked in the session files of these runs,
+  by `message.id`, not by entry):
+
+  | Signal | `result` event in the output | `cost-state` (USD) in the session file | Tokens in the session file |
+  |---|---|---|---|
+  | SIGTERM (3 runs) | none | **yes** | yes |
+  | SIGINT (2 runs) | yes, same USD as the file | **yes** | yes, same as the `result` |
+  | SIGKILL (1 run) | none | **none** | yes, per answer |
+
+  So after SIGTERM or SIGINT the cost is in the **session file**, and after
+  SIGTERM it is not in the output. A reader of the output alone loses the
+  cost of a stopped run. The session file is the one place that has it
+  after every stop but SIGKILL.
+- **Not tested:** a signal while claude is thinking, not running a command;
+  whether a `cost-state` written after SIGTERM includes the call in flight;
+  macOS and Windows.
+
+### Claude 2.1.334 blocks a bare `sleep`
+
+A Bash command that starts with `sleep N` (alone, or `sleep 63; echo end`) is
+refused with `Blocked: standalone sleep ...` and the hint to use `Monitor` or
+`run_in_background`. Our first probes of 2026-12-02 never started their
+`sleep` because of it. A test agent that must wait should run something else,
+e.g. `timeout 100 sleep 63`, or put the `sleep` after another command. When
+claude is told to run `sleep` in the foreground, it may also move it to a
+background task and end its turn while the task runs; the signal then hits a
+claude that has already printed its `result`.
+
+### `Pdeathsig` follows the thread, not the process
+
+A small Go program (not kept) started `sleep 30` with `Pdeathsig: SIGTERM`
+from a goroutine, and looked at `/proc/<pid>/stat` one second later. The
+main process stayed alive in every case.
+
+| Goroutine that started the child | Child after 1 s |
+|---|---|
+| No thread lock, goroutine ended | **running** |
+| `runtime.LockOSThread()`, goroutine ended without unlock (so its thread ended) | **dead** (zombie, `Z`) |
+| `runtime.LockOSThread()`, goroutine still running | running |
+
+- So the signal fires when the **thread** that called `Start` ends, even
+  while the process lives. The supervisor must hold the lock from before
+  `Start` until `Wait` returns.
+- Case 1 is not a promise: Go may end an idle thread whenever it wants. The
+  child lived only because the runtime did not.
 
 ## SQLite as the store of run records
 
