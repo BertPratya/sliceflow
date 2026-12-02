@@ -440,6 +440,35 @@ main process stayed alive in every case.
 - Case 1 is not a promise: Go may end an idle thread whenever it wants. The
   child lived only because the runtime did not.
 
+## Event types: the output stream versus the session file (2026-12-02)
+
+Measured on 2.1.334, by counting the `type` and `subtype` fields only.
+
+| Source | Size | Types found |
+|---|---|---|
+| Output of `claude -p --output-format stream-json` (9 capture files of our probes, 54 events) | longest line 33 KB | `system` (subtypes `init`, `thinking_tokens`), `assistant`, `user`, `rate_limit_event`, `result` |
+| Session files from everyday use (69 files, 8,920 entries) | longest line **128 KB** | 21 types: `assistant`, `user`, `system` (subtypes `turn_duration`, `away_summary`, `local_command`, `bridge_status`, `compact_boundary`, `informational`), `attachment`, `api-request`, `api-request-blob`, `api-request-shape`, `queue-operation`, `cost-state`, `tools-used`, `mode`, `permission-mode`, `ai-title`, `last-prompt`, `file-history-snapshot`, `file-history-delta`, `session-owner`, `bridge-session`, `derived-from`, `data-flow-records`, `atis-latch` |
+
+- **They are two different formats.** `result` and `rate_limit_event` are in
+  the output stream only. The session file has 18 types that the stream does
+  not, mostly bookkeeping. Even `system` has other subtypes in each. So the
+  session file cannot replace the output stream: **`result` (with
+  `is_error`) is not in the session file.**
+- **Each has its job.** The output stream gives the end of the run and the
+  live events. The session file gives the whole conversation and the
+  usage (`cost-state`), also after a stop.
+- **Lines over 64 KB are real** in the session files (128 KB). The output
+  stream stayed under 34 KB in our probes, because claude cuts a tool's
+  output at about 30 KB. A reader of the session file needs a bounded line
+  reader too, so `readLines` should stay generic (it takes an `io.Reader`).
+- The docs name more output types than we saw: `stream_event` (only with
+  `--include-partial-messages`), `system` subtypes such as `status` and
+  `compact_boundary`, tool progress, and auth status. These come from
+  third-party pages, and we found no complete official list. Check a type
+  against a real run before relying on it.
+- A reader must treat an unknown type as "some other event", never as an
+  error: new types appear with new versions.
+
 ## SQLite as the store of run records
 
 Decided by the human on 2026-12-01 for `agent-start` (SD17).
