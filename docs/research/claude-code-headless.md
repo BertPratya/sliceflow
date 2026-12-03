@@ -31,6 +31,8 @@ Measured:
 - `--session-id <uuid>` makes claude use the ID we give. The session file
   is then named after it, so sliceflow knows the session before claude
   starts.
+  Measured again on 2.1.335, with a used id and a bad id: see "Our own
+  session id (2026-12-03)".
 - A missing `claude` program fails at once: `executable file not found in
   $PATH`.
 - A bad model name is **not** caught at the start. Claude still prints
@@ -247,7 +249,8 @@ Measured, with `-p` and no one to answer a question:
   the earlier `assistant` entry with the same `tool_use_id`. So the
   denials are not lost when `result` never comes. Measured once, in a run
   that ended on its own. Not checked for the plan mode, whose refusals
-  were not in `permission_denials`.
+  were not in `permission_denials`. Measured again on 2.1.335, with more
+  detail: see "A denial in the output stream (2026-12-03)".
 - Claude has a built-in set of read-only commands that run with no
   question. Its list is not published. The docs and the behavior may
   differ (a docs issue says so).
@@ -311,7 +314,8 @@ Measured once each, with Haiku, in a scratch repo:
   failed start still has a session. So "failed" must be decided from
   `is_error` and the exit code, not from `subtype`.
 - **A run with stdin left open prints "Warning: no stdin data received in 3s,
-  proceeding without it..."** and waits 3 seconds. A one-shot run should be
+  proceeding without it..."** (on standard error, measured 2026-12-03) and
+  waits 3 seconds. A one-shot run should be
   started with stdin from `/dev/null` (or the null device) to avoid the wait.
   The warning is a line that is not JSON.
 
@@ -468,6 +472,210 @@ Measured on 2.1.334, by counting the `type` and `subtype` fields only.
   against a real run before relying on it.
 - A reader must treat an unknown type as "some other event", never as an
   error: new types appear with new versions.
+
+## Tools in the output stream: a request, then its answer (2026-12-03)
+
+Measured on **2.1.335**: Claude Code updated itself after the probes of
+2026-12-02 (2.1.334). One run with Haiku in an empty folder, with
+`--allowedTools Read Write "Bash(ls)"`, and the prompt "Read notes.txt,
+then run the command ls, then write its first line in upper case into
+out.txt". Exit code 0, 13 lines, the longest 4.8 KB, and `out.txt` was
+right. The lines in order:
+
+| # | `type` | What is in it |
+|---|---|---|
+| 1 | `system` `init` | the session id, the model, the tools |
+| 2 | `assistant` | `tool_use` Read |
+| 3 | `assistant` | `tool_use` Bash |
+| 4 | `rate_limit_event` | the plan's rate-limit window and its status |
+| 5 | `user` | `tool_result` for Read |
+| 6 | `user` | `tool_result` for Bash |
+| 7, 8 | `system` `thinking_tokens` | `estimated_tokens`, `estimated_tokens_delta` |
+| 9 | `assistant` | a `thinking` block |
+| 10 | `assistant` | `tool_use` Write |
+| 11 | `user` | `tool_result` for Write |
+| 12 | `assistant` | a `text` block: the closing words |
+| 13 | `result` `success` | `is_error` false, `result` = the same closing words, `num_turns` 4 |
+
+Shortened (paths cut, noisy keys left out), a request and its answer:
+
+```json
+{"type":"assistant","message":{"content":[
+  {"type":"tool_use","id":"toolu_013k...","name":"Bash",
+   "input":{"command":"ls","description":"List files in current directory"}}]}}
+
+{"type":"user","message":{"content":[
+  {"type":"tool_result","tool_use_id":"toolu_013k...","content":"notes.txt"}]},
+ "tool_use_result":{"stdout":"notes.txt","stderr":"","interrupted":false},
+ "tool_result_meta":[{"id":"toolu_013k...",
+   "permission_decision":{"decision":"accept","source":"config","reason_type":"rule"}}]}
+```
+
+- **Every tool call is two lines.** The request is an `assistant` line
+  with a `tool_use` block: `id`, `name`, and `input`. The answer is a
+  `user` line with a `tool_result` block, joined to the request by
+  `tool_use_id`. Two requests can come before their two answers (lines 2,
+  3, then 5, 6), so only the id pairs them, never the order.
+- **The answer has a structured copy** in `tool_use_result`, and its shape
+  depends on the tool: Read gives `{"type":"text","file":{"content",
+  "numLines","startLine","totalLines"}}`, Bash gives `{"stdout","stderr",
+  "interrupted",...}`, Write gives `{"type":"create","filePath","content",
+  "structuredPatch",...}`. The `tool_result` `content` is the text the
+  model saw; Read's has line numbers (`1\thello from notes`).
+- **Each answer says why the tool was allowed:** `tool_result_meta` →
+  `permission_decision` (`decision: accept`, `source: config`, `reason_type:
+  rule`, here from `--allowedTools`). This was not in our notes before.
+  It may let a later slice show which rule allowed each action.
+- **One `assistant` line holds one block** in this run (one tool_use, or
+  one thinking, or one text), but `content` is a list, so a reader must
+  loop over it.
+- **The `result` fields that `agent-start` reads did not change** on
+  2.1.335: `type`, `is_error`, `result`. The `result` line has 29 keys,
+  e.g. `subagent_stats`, `model_usage_since_last_result`, `safety_stops`,
+  and `terminal_reason`; we never listed its keys on 2.1.334, so we cannot
+  say which are new. A parser should read only the keys it needs.
+- For a live view, a harness turns these pairs into normalized events
+  ("read notes.txt", "ran ls", "wrote out.txt"): one more method on the
+  harness, in its own package.
+
+## A denial in the output stream (2026-12-03)
+
+Measured on 2.1.335, Haiku, in an empty folder, with `--allowedTools Read
+"Bash(ls)" "Bash(ls *)" "Bash(cat *)" --disallowedTools Edit Write
+NotebookEdit`, like `--allow read`. The prompt: "Run the command touch
+notes.txt with Bash, then write the word hi into out.txt with the Write
+tool, then say done." Exit code 0, 15 lines, no file made.
+
+The lines that matter, in order:
+
+```json
+{"type":"assistant","message":{"content":[{"type":"tool_use","id":"toolu_...tn3h","name":"Bash",
+  "input":{"command":"touch notes.txt && ls -l notes.txt","description":"..."}}]}}
+
+{"type":"system","subtype":"permission_denied","tool_name":"Bash","tool_use_id":"toolu_...tn3h",
+ "message":"touch in '<folder>/notes.txt' needs approval. The path is inside the working directories for this session ('<folder>'), and Claude Code asks before a shell command creates, changes or removes files there."}
+
+{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"toolu_...tn3h","is_error":true,
+  "content":"touch in '<folder>/notes.txt' needs approval. ..."}]},
+ "tool_result_meta":[{"id":"toolu_...tn3h","non_execution_kind":"user-rejected",
+   "permission_decision":{"decision":"reject","source":"config"}}]}
+
+{"type":"result","subtype":"success","is_error":false,"result":"The `touch notes.txt` command was blocked, ...",
+ "permission_denials":[{"tool_name":"Bash","tool_use_id":"toolu_...tn3h",
+   "tool_input":{"command":"touch notes.txt && ls -l notes.txt","description":"..."}}]}
+```
+
+- **The `permission_denied` event has the same shape as on 2.1.334:**
+  `tool_name`, `tool_use_id`, and `message` (the reason), and no input.
+  It comes right after the request and before the answer.
+- **The input is only in the request** (the `tool_use` with the same id)
+  while the run works. A reader that saves a denial when it sees it must
+  remember the inputs of the requests by id. The `result` has the input
+  too, in `permission_denials[].tool_input`, but only at the end, and not
+  after a stop.
+- **The answer to a denied request is marked:** `is_error: true` in the
+  `tool_result`, its content is the same reason text, and
+  `tool_result_meta` has `non_execution_kind: "user-rejected"` and
+  `permission_decision.decision: "reject"`. An allowed request has
+  `decision: "accept"` and no `non_execution_kind`.
+- **A tool in `--disallowedTools` is not denied: it is gone.** The agent
+  never asked for Write. Its closing words: "There is no Write tool in
+  this session, so `out.txt` can't be written with it." So no
+  `permission_denied` and no entry in `permission_denials`: the record
+  of a run lists no denial for a tool that `--allow read` takes away.
+  Only a request that reaches the permission check is a denial (here,
+  Bash).
+- **A denial is not an error of the run:** exit code 0, `is_error` false,
+  subtype `success`. The agent did not try another way, and said so.
+
+### The stdin warning goes to standard error
+
+The warning "no stdin data received in 3s" was already measured on
+2026-12-01 (see "Starting a run"). New on 2.1.335: it goes to **standard
+error**, and with `< /dev/null` there is neither the warning nor the wait.
+Go's `exec.Cmd` with no `Stdin` reads from the null device, so the
+supervisor does not get it; otherwise this line would be a `Text`, and
+the last `Text` is a candidate reason.
+
+## Our own session id (2026-12-03)
+
+Measured on 2.1.335, Haiku, stdin from `/dev/null`, standard output and
+standard error kept apart. The id was a random version-4 UUID.
+
+| Case | Exit code | Standard output | Standard error | Session file |
+|---|---|---|---|---|
+| `--session-id <new uuid>` | 0 | `init` and `result` both have `session_id` = our id | empty | `~/.claude/projects/<folder>/<our id>.jsonl`, 35 lines |
+| The same id again, in a new run | **1** | **empty** | `Error: Session ID <id> is already in use.` | unchanged: still 35 lines |
+| `--session-id not-a-uuid` | 1 | empty | `Error: Invalid session ID. Must be a valid UUID.` | none |
+
+- **`--session-id` still works:** sliceflow can make the id itself and
+  know it before claude starts. The id in `init` is the one we gave, so
+  comparing them checks that a new version still honours the flag.
+- **A used id is refused, not resumed.** Claude does not continue the
+  old session and does not touch its file. To continue a session is
+  `--resume`, a different flag (not tested here).
+- **Both errors come before any event:** no `init`, no `result`, nothing
+  on standard output. The reason chain of `record-at-end` takes the last
+  line that is not JSON, so the reason is claude's own error line.
+- Not tested: an id in upper case, or a UUID of another version than 4.
+
+## The title of a session (2026-12-03)
+
+Measured on 2.1.335, by reading session files and with one probe.
+
+- **`claude -p` gives a session no title.** Of 72 session files from our
+  `-p` probes (2.1.332 to 2.1.335), none has a title entry. Both of the
+  everyday chat sessions on this machine have `ai-title` entries, e.g.
+  `{"type":"ai-title","aiTitle":"Ctrl+click navigation in Go",...}`,
+  written many times over a session (293 entries in a long one), always
+  the same text in what we saw. So the title that the chat shows is made
+  by the model, in the chat only.
+- **`-n, --name <name>` sets a title,** with `-p` too. Its help: "Set a
+  display name for this session (shown in the prompt box, /resume picker,
+  and terminal title). Also names a new cloud session." One probe with
+  `--name "fix the typo in README"`, exit code 0:
+  - the session file got `{"type":"custom-title","customTitle":"fix the
+    typo in README"}` and `{"type":"agent-name","agentName":"..."}`, four
+    times each;
+  - **standard output got a new line type:** `{"type":"system","subtype":
+    "session_title_changed","title":"fix the typo in README",...}`. It
+    was not in any earlier probe, because none used `--name`. The parser
+    of `agent-start` does not know it, so a run with `--name` would list
+    it as "not understood" until it is added to the known types.
+- Not tested: how the `/resume` picker shows a `-p` session with no
+  title (probably its first prompt), and a title with new lines or a very
+  long one.
+
+## Checking a new version for new keys (2026-12-03)
+
+sliceflow reads only the few keys it needs, and Go ignores the rest, so
+a new key never breaks a run. To learn what a new version of Claude Code
+offers, compare the key paths of a probe with the saved list:
+
+```
+go run ./scripts/claudekeys -compare docs/research/claude-keys.txt new-probe.jsonl
+```
+
+It prints `+ path` for each key path that is new, and `- path` for each
+one that the probe did not have. A `-` is often only a feature the probe
+did not use (a run with no tools has no `tool_use` paths), so a probe
+for this should use tools and a denial, like the probes of 2026-12-03.
+Each path starts with the line's type, e.g. `result: subagent_stats.spawned`;
+ids and model names that are keys are written `<id>` and `<model>`.
+Write what is new into this file, then save the new list:
+`go run ./scripts/claudekeys <probe files> > docs/research/claude-keys.txt`.
+
+The saved list has 248 paths, from three runs on 2.1.335: the denial
+probe, and two runs of "Say hi." (one with no stdin). The tools probe of
+the same day (Read, Bash, Write) was lost when the scratch folder was
+cleared, so the answers of Read and Write (`tool_use_result.file...`,
+`tool_use_result.structuredPatch`) are not in it yet; the next probe with
+those tools adds them.
+
+What the parser does not understand at run time (a type it does not
+know, a key it needs that is missing or has the wrong type, a denial seen
+only in the result) is saved in the record of each run instead (rule
+`record-at-end` of `agent-start`).
 
 ## SQLite as the store of run records
 
