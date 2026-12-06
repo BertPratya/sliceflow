@@ -1378,7 +1378,7 @@ command is used the wrong way.
   create <name>`. The rule for every command: the slice you act on is the
   argument, and everything else is a flag.
   Why: it is how `gh repo create` and `gh label create` work, it is short
-    for a command typed often, and from 0003 the slice name is optional in
+    for a command typed often, and from 0009b the slice name is optional in
     every command, which fits an optional argument.
   Not chosen: a `--name` flag, because it is longer to type and breaks
     from `gh`, although it reads more clearly.
@@ -1540,7 +1540,7 @@ command is used the wrong way.
     new file that nothing else can write to yet, so the lock is not needed
     there. But a second way of writing an event is a risk, and the lock is
     needed in 0002 anyway.
-  Cost: the lock, which must work on Windows too, is built in 0001 and
+  Cost: the lock, which must work on Windows too, is built in 0001a and
     not in 0002.
   Rule: R30
 
@@ -1770,7 +1770,7 @@ command is used the wrong way.
   Not chosen: one guide with every command, as before, because it grows
     with each slice; the order in which the commands are used, because
     each command would need a place in the list.
-  Cost: a user needs one more step to see a group's commands. In 0001
+  Cost: a user needs one more step to see a group's commands. In 0001a
     the guide has a single group. The options of slice create are no
     longer in the order a user fills them in.
   Rule: R67, R68

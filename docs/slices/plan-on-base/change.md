@@ -1,6 +1,6 @@
 # Change: plan on the base branch
 
-Changes: slice-and-events (0001)
+Changes: slice-and-events (0001a)
 
 ## Why
 
@@ -524,7 +524,7 @@ Check: e2e
   0005.
 - The wrong-branch check for other commands that change a slice: in
   each command's own slice, e.g. `slice edit` in 0002.
-- Switching branches while a long command runs: 0003.
+- Switching branches while a long command runs: the agent slices (0003).
 - Two people changing one slice on a shared base branch: later
   (backlog).
 - The template and checks for `change.md` files (the light path):

@@ -215,7 +215,7 @@ fresh context with just that case. Without it, "walk away" breaks.
   again.
 - **Open:** what a "solved" answer looks like: an answer `sliceflow` acts
   on, or the lead simply continues the flow through commands. Settled in
-  the slice that builds it (0009).
+  the slice that builds it (0009a).
 - An off switch may come later, with configurable steps.
 
 **A session bound to a slice** (decided, the human). A bound session
@@ -304,7 +304,7 @@ itself, through the agent tool's headless mode. There is one small adapter
 per tool, all the same shape: start, events, result, resume, stop.
 
 **Claude Code first** (decided, the human). Claude Code (`claude -p` with
-streaming JSON) comes in 0003. Codex, through the Codex app server, comes
+streaming JSON) comes in 0003a. Codex, through the Codex app server, comes
 in 0008. The first release needs both. Both give a stream of events and a
 session that can be resumed.
 
@@ -506,7 +506,7 @@ a part can truly be empty. Sections 2.2 and 2.3 say what each holds.
 - An unknown key in `sliceflow.yaml` is an error that names the key.
 - No extra dependency: the YAML reader is needed for front matter and
   task blocks anyway.
-- Settled before 0003 adds per-role settings.
+- Settled before 0005 adds per-role settings.
 
 ### 1.15 Worktrees
 
@@ -558,7 +558,7 @@ tracked files: no `.env`, no installed packages, and ports clash.
 
 Principles: none. Details, settled in the slice that builds them:
 
-- What a lead's "solved" answer looks like (1.7; 0009).
+- What a lead's "solved" answer looks like (1.7; 0009a).
 - Which run reach is the default (1.5).
 - Each event's fields beyond the shared ones.
 - How an approved document may change, and which changes need a new
@@ -591,7 +591,7 @@ and only they know what they need on this computer.
   asking the tool, e.g. whether `HEAD` points at a commit. It does not try
   to cover every possible cause. When it cannot confirm the cause, it
   shows the tool's text.
-- The first case is git, in 0001 (spec `slice-and-events`, SD8).
+- The first case is git, in 0001a (spec `slice-and-events`, SD8).
 
 ### 1.18 Commands and options
 
@@ -627,7 +627,7 @@ messages are settled in its slice.
 Only the human opens the parts in **bold**. `sliceflow` checks everything
 else.
 
-### 2.1 Create a slice (0001)
+### 2.1 Create a slice (0001a)
 
 `sliceflow slice create <name> [--title "..."] [--from <branch>]`
 
@@ -644,7 +644,7 @@ else.
   branch, and commits only them, in one commit: the spec, from the
   built-in template, and `.events.jsonl`, with `slice.created`. It makes
   no branch and no worktree (1.15). Changed by the slice `plan-on-base`
-  (2026-11-19); 0001 made both.
+  (2026-11-19); 0001a made both.
 - The base branch comes from `--from`, else `git config sliceflow.base`,
   else `main`. The checkout must be on it, or `create` refuses. The
   title lives only in the event log.
@@ -809,7 +809,7 @@ two ways: fix tasks added at the end (covering approved rules only), and a wider
 `sliceflow run` builds an approved plan by itself.
 
 1. **Pick a task** whose dependencies are done. In 0005, one at a time.
-   In 0011, up to the worker limit, never two tasks with overlapping
+   In 0011a, up to the worker limit, never two tasks with overlapping
    `touches` at the same time.
 2. **Start a worker** in a worktree (1.15), with its brief. A fresh worker
    for each fix round, with the findings and what the last worker did.
@@ -891,7 +891,7 @@ their source (e.g. "slice due-dates, review task-04-1, F3"). Low findings
 never fixed are not copied: they were optional. The slice's worktrees are
 removed when it is done.
 
-### 2.6 Design ahead: stacked slices (0011a)
+### 2.6 Design ahead: stacked slices (0011b)
 
 The human wants to design the next slice while one is being built
 (dual-track agile). **Decided (the human):**
@@ -909,9 +909,9 @@ The human wants to design the next slice while one is being built
 5. Building on top of an unmerged slice (restacking) only if waiting turns
    out to be too slow.
 
-**Moved to Part A, as 0011a** (2026-11-25, the human): a group of
+**Moved to Part A, as 0011b** (2026-11-25, the human): a group of
 slices, planned and approved once, that `sliceflow` builds one after
-another by itself. **Open,** decided when 0011a starts: whether points 4
+another by itself. **Open,** decided when 0011b starts: whether points 4
 and 5 change, so that a slice builds on the finished branch of the one
 below it before that one is merged, with later changes merged in and
 never rebased.
@@ -942,7 +942,7 @@ never rebased.
 ## 3. The slices
 
 The order and contents of the slices are in `roadmap.md`: Part A
-(required, 0001-0014) and Part B (optional). The rules for cutting slices
+(required, 0001a-0014) and Part B (optional). The rules for cutting slices
 are there too.
 
 ---
@@ -955,13 +955,13 @@ decided, and the section. "The human" means the human decided; the lead
 proposed. A replaced decision stays, marked "replaced", with the date and
 what replaced it.
 
-- 2026-11-02, the human: the file lock moves from 0002 to 0001. Every
+- 2026-11-02, the human: the file lock moves from 0002 to 0001a. Every
   event, including the first one (`slice.created`), is written by one
   function, under the lock (1.13, 2.1).
 - 2026-11-02, the human: the worktree stays outside the repo by default,
-  and the `worktree.dir` setting is built in 0001, not later (1.15).
+  and the `worktree.dir` setting is built in 0001a, not later (1.15).
   Replaced 2026-11-19: `plan-on-base` moves making the worktree to 0005.
-- 2026-11-02, the human: in 0001 the base branch comes only from `--from`,
+- 2026-11-02, the human: in 0001a the base branch comes only from `--from`,
   else `main`. The git setting `sliceflow.base` comes later (2.1, 1.14).
   Replaced 2026-11-19: `plan-on-base` adds the setting.
 - 2026-11-02, the human: when another tool, git first, fails in a way
@@ -993,7 +993,7 @@ what replaced it.
   names, e.g. `lowercase-name`, not numbers; a rule that several stories
   need is written once, in Shared rules. It replaces the separate list
   of numbered requirements and scenarios, which made a reader jump
-  between a rule and its proof, and whose numbers said nothing. The 0001
+  between a rule and its proof, and whose numbers said nothing. The 0001a
   spec keeps the old format (2.2).
 - 2026-11-19, the human: a slice is planned on its base branch, in the
   user's own checkout; `slice create` makes no branch and no worktree,

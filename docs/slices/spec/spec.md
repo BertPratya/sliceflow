@@ -1271,14 +1271,14 @@ Check: e2e
 
 ## Out of scope
 
-- Submitting a spec, and the spec review: 0003.
+- Submitting a spec, and the spec review: 0003c.
 - Approval: 0004.
 - How `spec validate` treats a rule or decision marked removed after the first approval.
 - Warnings in `spec validate`, e.g. for a rule with only one example.
 - Marks that sit on top of any phase, e.g. blocked (design 1.4): the
   state machine of this slice has phases only.
 - An optional slice name in every command, from a bound session
-  (design 1.7): 0003.
+  (design 1.7): 0009b.
 
 ## Decisions
 

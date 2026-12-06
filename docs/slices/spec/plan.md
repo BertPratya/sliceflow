@@ -165,7 +165,7 @@ both, as strings, and no other key (`edited-event`).
 ## Data
 
 The event log gets a new kind of line, `slice.edited`. Logs written by
-0001 and plan-on-base hold only `slice.created`, so they need no
+0001a and plan-on-base hold only `slice.created`, so they need no
 change. An older sliceflow that reads a `slice.edited` line does not
 know it; that is the case of `unknown-event`, for a newer log read by
 an older version.
@@ -213,7 +213,7 @@ None
   knows only events and states. It reads no file and runs no git. The
   current title and description are worked out in the same package, in
   the same pass over the events, as `State.Detail`.
-  Why: the state machine is the core that 0003 to 0005 grow, and a
+  Why: the state machine is the core that 0003a to 0005 grow, and a
   package with no files or git is tested with plain lists of events.
   The title is not a state (SD36), but it is replayed from the same
   events in the same loop, so one `Replay` gives both, and `status`,
