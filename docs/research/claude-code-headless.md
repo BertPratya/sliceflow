@@ -40,7 +40,9 @@ Measured:
   ...`, writes a `result` with an error, and exits with code 1 after about
   2.6 seconds. The `[claude-code:...]` line is not JSON. We sent stdout and
   stderr to one file, so we do not know which of the two it came from. A
-  reader of that file must skip lines it cannot parse.
+  reader of that file must skip lines it cannot parse. (Measured
+  2026-12-07: it goes to standard error. See "What goes to standard
+  error".)
 - `--effort` takes `low`, `medium`, `high`, `xhigh`, or `max`. From the
   help text, not run.
 
@@ -676,6 +678,42 @@ What the parser does not understand at run time (a type it does not
 know, a key it needs that is missing or has the wrong type, a denial seen
 only in the result) is saved in the record of each run instead (rule
 `record-at-end` of `agent-start`).
+
+## What goes to standard error (2026-12-07)
+
+Four runs on 2.1.337, `-p --output-format stream-json --verbose`, with
+`< /dev/null`, and standard output and standard error saved to separate
+files:
+
+| Run | Exit code | Standard error | `result` |
+|---|---|---|---|
+| a Bash command that fails (`ls missing-file.txt`) | 0 | empty | `is_error` false |
+| a Bash command that claude blocks (a folder outside the working folder) | 0 | empty | `is_error` false |
+| WebSearch (no Reddit results came back) | 0 | empty | `is_error` false |
+| `--model nosuchmodel` | 1 | one line | `is_error` true |
+
+- **A command that fails is not a failed run.** The command's own error
+  (what a terminal shows in red) comes back inside standard output, in
+  the `tool_result` of a `user` line: `"content":"Exit code 2\nls: cannot
+  access 'missing-file.txt': No such file or directory","is_error":true`.
+  Claude's own standard error stays empty, and the run exits 0. A
+  blocked command looks the same, with claude's reason as the content.
+- **WebSearch writes nothing to standard error.** Its answer is in
+  standard output, like any tool.
+- **The bad-model line goes to standard error.** This settles the open
+  point of "Starting a run": the whole of standard error is
+  `[claude-code:unrecognized_model] {"model":"nosuchmodel","query_source":"sdk"}`.
+  Standard output still has `init` and a `result` with `is_error` true,
+  `subtype` "success", and the readable text "There's an issue with the
+  selected model (nosuchmodel). It may not exist or you may not have
+  access to it. Run --model to pick a different model."
+- **So the order of the reasons in `record-at-end` matters:** the error
+  text of the result comes first. The last line of standard error alone
+  would give the code-like `[claude-code:unrecognized_model] {...}` line.
+  Until the parser is in `Run`, a bad model's reason is that line.
+- Not tested: a crash of claude itself, an API error in the middle of a
+  run, an expired login, and a full disk; each may write to standard
+  error.
 
 ## SQLite as the store of run records
 
