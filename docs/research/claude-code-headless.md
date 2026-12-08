@@ -715,6 +715,234 @@ files:
   run, an expired login, and a full disk; each may write to standard
   error.
 
+**Out of turns** (same day, `--max-turns 1`, a task that needs two
+commands): exit code **1**, standard error empty, and a `result` with
+`"subtype":"error_max_turns"`, `"is_error":true`, `"num_turns":2`, **no
+`result` key**, and the words in a new key, `"errors":["Reached maximum
+number of turns (1)"]`. So the error text of a result is not always in
+`result`. The parser of `agent-start` now reads `errors` when an error
+result has no `result` (before, the reason would have been `exit code
+1`).
+- In all five runs of this day, a run that failed exited with a code
+  other than 0. A run that exits 0 with `is_error` true was not seen;
+  the rule `record-at-end` still treats it as failed.
+
+## Background commands, leftover jobs, and subagents (2026-12-07)
+
+Five runs on 2.1.337, Haiku, `-p --output-format stream-json --verbose`,
+`--allowedTools Bash`, with standard output going through a pipe to
+`cat`, so that the pipe closes only when every write end is closed. We
+timed claude's exit and the close of the pipe, and listed what was still
+running one second later.
+
+| Run | Claude exits | Pipe closes | Left running |
+|---|---|---|---|
+| `run_in_background`: `sleep 61; echo finished > done.txt`, "wait for it" | 68.0 s | 68.0 s | nothing |
+| `run_in_background`: `sleep 62; ...`, "do not wait, reply started" | 66.8 s | 66.8 s | nothing |
+| a plain `&`: `python3 -c "...sleep(45)" > /dev/null 2>&1 & echo launched` | 4.4 s | 4.4 s | the python job |
+| a plain `&` with no redirect: `python3 -c "...sleep(46)" & echo launched` | 4.3 s | 4.3 s | the python job |
+| a subagent (`Agent` tool) that runs a 48 s command | 58 s | (not timed) | nothing |
+
+- **A headless run waits for its background commands.** Even when told
+  not to wait, claude wrote its `result` ("started") after 3.7 s, and
+  then did **not** exit. When the command ended, standard output got
+  `system/task_updated` (`"status":"completed"`), `system/task_notification`,
+  `system/background_tasks_changed` (`"tasks":[]`), then **a second
+  `system/init`, a new turn, and a second `result`**, and only then did
+  claude exit. In the "wait" run the first `result` said "The background
+  command is still running", and the second one had the answer. So:
+  - **a run can have more than one `result`,** and the last one is the
+    answer;
+  - **a `result` is not the end of the run**: lines come after it;
+  - a background command that never ends (e.g. a dev server) would keep
+    claude alive. Not tested; a time limit is for the budgets slice.
+- **The commands that claude runs never get claude's standard output.**
+  In every run, the pipe closed within 5 ms of claude's exit, even with
+  a job still running. Each command runs in its own `/bin/bash -c ...`,
+  with `< /dev/null`, and its output goes to claude itself (or to a
+  file, for a background command), not to claude's standard output. So
+  the hang of a supervisor that waits for the end of the pipe, while a
+  job of the agent still holds it, was **not seen with Claude Code**.
+- **Each command runs in a new session of its own.** The `/bin/bash -c`
+  of a command had its own process group and session (`pgid` = `sid` =
+  its own pid), not claude's. A job left with a plain `&` survived
+  claude's normal exit, its parent became `/init` (pid 725), and it kept
+  its own group. So neither `Pdeathsig` nor a signal to claude's process
+  group reaches such a job after claude exits; and after the exit it is
+  no longer claude's descendant. (On SIGTERM, claude stops its jobs
+  itself: see "SIGTERM, SIGINT, SIGKILL, and the thread".)
+- **A subagent runs inside the same claude process.** No second claude
+  process was seen; the subagent's command was a child of the one claude.
+  Its lines carry `parent_tool_use_id` (4 lines here), and it adds
+  `system/task_started`, `task_progress`, `task_updated`, and
+  `task_notification`. One `result` only.
+- **New line types, all on standard output:** `system/hook_started` and
+  `system/hook_response` (from a SessionStart hook of the user's own
+  setup, in every run), `system/background_tasks_changed`,
+  `system/task_started`, `system/task_progress`, `system/task_updated`,
+  `system/task_notification`. The parser of `agent-start` does not know
+  them, so today each one is noted as not understood.
+- Not tested: macOS, and a run with `--max-turns` while a background
+  command runs. (A background command that never ends, and a stop while
+  one runs: see the next section.)
+
+## A background command that never ends, and a stop while one runs (2026-12-08)
+
+Two runs on **2.1.339**, Haiku, `-p --output-format stream-json
+--verbose --allowedTools Bash`, output read from pipes by a Python
+script. The prompt asked claude to run `sleep 100001` (or `100002`) with
+`run_in_background` set to true, and to wait for it before the final
+answer. Claude did both times.
+
+| Run | What we did | Lines | Claude's exit | Left running 1 s later |
+|---|---|---|---|---|
+| never ends | waited 150 s, then SIGTERM to claude | one `result` at 5.4 s (`is_error` false: "is running in the background ... I'll wait for its completion"), then **no line at all for 145 s**; after SIGTERM: `task_notification` (`"status":"stopped"`), `task_updated` (`"status":"killed"`), `background_tasks_changed` (`"tasks":[]`) | **143**, 0.7 s after SIGTERM, no second `result` | nothing |
+| stop while it runs | SIGTERM 3 s after `task_started` | `task_started` with `"is_backgrounded":true`, `"task_type":"local_bash"`; no `result` before the stop; after SIGTERM the same three lines, then one `assistant` line | **143**, 1.0 s after SIGTERM, **no `result`** | nothing |
+
+- **A background command that never ends keeps claude alive,
+  forever.** Claude wrote its first `result`, then waited, and wrote
+  nothing more: a `local_bash` task writes **no `task_progress`**. So a
+  run that waits for a long command is silent the whole time, and a
+  check for silence cannot tell it from a run that hangs. Only the
+  `task_started` line, with no `task_updated` after it, says that it
+  waits for a command.
+- **On SIGTERM, claude kills its background commands itself,** and says
+  so in its output (`stopped`, then `killed`). Nothing was left. The
+  command ran in a session of its own (`pgid` = `sid` of the
+  `/bin/bash -c`, not claude's), so a signal to claude's process group
+  would not have reached it: only claude's own clean-up did. After a
+  SIGKILL, which gives claude no time to clean up, jobs were left
+  running on 2.1.334 (see "SIGTERM, SIGINT, SIGKILL, and the thread").
+  Not tested for a background command on 2.1.339.
+- **The exit code and the missing `result` after SIGTERM are as on
+  2.1.334:** 143, and no `result` written after the signal. In the run
+  that never ends, the only `result` is the first one, which is not an
+  error. A run stopped by someone other than the supervisor would then
+  read as exit 143 with a result that is not an error.
+
+## The output of a command while it runs (2026-12-08)
+
+Four runs on **2.1.339**, Haiku, `-p --output-format stream-json
+--verbose --allowedTools Bash`. The command printed one line a second
+for 12 seconds: `for i in $(seq 1 12); do echo tick-$i; sleep 1; done`,
+once in the foreground and once with `run_in_background`, and once in
+the foreground with `CLAUDE_CODE_SHELL_PREFIX` set to a script of ours.
+A Python script read claude's output and looked at files every 2 s.
+
+- **Claude's standard output never carries a command's output while it
+  runs.** In the foreground, all 12 lines came at once, in one
+  `tool_result`, when the command ended. In the background, they came
+  only when claude itself used `Read` on the output file.
+- **Every command that runs longer than about 3 s becomes a task, in the
+  foreground too.** `system/task_started` came about 3 s after the
+  `tool_use`, with `"is_backgrounded": false`, and `task_notification`
+  (`"status":"completed"`, `"output_file": ""`) when it ended. A command
+  with `run_in_background` gets `task_started` at once, with
+  `"is_backgrounded": true`.
+- **Claude writes the output of a task to a file, live, in the
+  foreground and the background:**
+  `/tmp/claude-<uid>/<the folder, with / as ->/<session id>/tasks/<task id>.output`.
+  The file grew by 2 lines every 2 s in both. For a background command
+  the path is in the `tool_result` ("Output is being written to: ...")
+  and in `task_notification` (`output_file`). For a foreground one the
+  stream gives no path, but the session id and the task id
+  (`task_started`) are known, so the path can be built. When the command
+  ends, the file gets a last line `[exited with code 0]`. Not documented:
+  the place and the format can change in any version.
+- **A background run can end a turn while the command runs.** Claude
+  read the file after 2 s, wrote a `result` ("still running ... printed
+  tickbg-1 through tickbg-3 so far"), waited, and wrote a second
+  `result` after `task_notification`.
+- **`CLAUDE_CODE_SHELL_PREFIX` works on 2.1.339.** Claude runs
+  `<prefix> '<the whole command line>'`: one argument, the command as
+  one string, with claude's own shell set-up in front of it. It also
+  wraps the commands of hooks. A prefix script that runs
+  `bash -c "$1"` and copies the output to a file of its own got every
+  line live, and claude still got the output as usual. A prefix that
+  runs `"$@"` fails with exit code 127, because the one argument is not
+  a program. **With `run_in_background` it works the same** (one more
+  run): our file got the 12 lines live, 2 every 2 s, at the same pace
+  as claude's own task file, and claude's task file still got them too.
+- **`CLAUDE_CODE_SHELL_PREFIX` is documented** in the list of
+  environment variables (code.claude.com/docs/en/env-vars, read on
+  2026-12-08 through a summary, not word for word): it wraps the shell
+  commands Claude Code starts, which are Bash tool calls, hook commands,
+  status line commands, and the start commands of stdio MCP servers;
+  the wrapper gets the command line as one argument, `$1`, and must run
+  it with a shell, e.g. `exec bash -c "$1"`; for a Bash call, `$1` is
+  the whole line Claude Code builds, with its own set-up, not only the
+  command. This matches what we measured.
+- **The same page documents time limits for commands** (read word for
+  word): `BASH_DEFAULT_TIMEOUT_MS`, the limit of a foreground command,
+  2 minutes by default; `BASH_MAX_TIMEOUT_MS`, the most the model can
+  ask for, 10 minutes by default. Both say that background commands
+  have a time limit "in unattended sessions" (2.1.285 and later), but
+  the default of that limit was not in the part we read. Our background
+  command that never ends ran 150 s and was not stopped.
+- **`--include-partial-messages` does not stream it either.** One more
+  run, in the foreground, with that flag: it added `stream_event` lines
+  (`message_start`, `content_block_delta` with `input_json_delta` while
+  claude wrote the command, `text_delta` while it wrote its answer), and
+  two `system/status` lines after `init`. The 12 lines of the command
+  still came all at once, in the `tool_result`, when it ended (17.8 s).
+  The flag streams the model's own words, not a command's output. The
+  terminal app of Claude Code shows a command's output while it runs;
+  `-p` does not expose that.
+- Not tested: a foreground command that runs longer than the Bash
+  tool's time limit, and a command that claude moves to the background
+  after it started.
+
+## A box for each command, and a job left with "&" behind the prefix (2026-12-08)
+
+Two probes for a way to see and stop the processes that a command leaves
+running: a cgroup for each command, made by the program that
+`CLAUDE_CODE_SHELL_PREFIX` names.
+
+**A cgroup without root, on WSL2** (systemd 259, cgroup v2, Ubuntu).
+`systemd-run --user --scope --unit=<name> bash -c '<command>'` ran the
+command in the foreground, with our standard output, and gave its exit
+code. No root and no password. The command started four jobs and
+ended: `sleep 1001 &`, `setsid sleep 1002 &`, `nohup sleep 1003 ... &`,
+and `(setsid bash -c "sleep 1004" &)`.
+- **All four stayed in the box** after bash ended: the scope stayed
+  `active`, and its `cgroup.procs` listed the four, though their parent
+  had become pid 685 and two had a session of their own. So `setsid`
+  and `nohup` do not leave a cgroup.
+- **`systemctl --user stop <name>.scope` ended all four** at once
+  (the command took 5 ms); none was left.
+- `systemctl` takes `<name>.scope`; with the bare name it looks for a
+  `.service` and fails.
+- **Boxes inside a box: a slice.** `systemd-run --user --scope
+  --slice=sfdemo-run7 --unit=sfdemo-cmd1 <command>`, twice with two
+  units, made `.../sfdemo.slice/sfdemo-run7.slice/sfdemo-cmd1.scope` and
+  `.../sfdemo-cmd2.scope`. A dash in a slice's name is a level: systemd
+  put `sfdemo-run7.slice` inside `sfdemo.slice` by itself. The slice
+  held no process of its own (its `cgroup.procs` was empty): processes
+  live only in the scopes. `systemctl --user stop sfdemo-run7.slice`
+  ended the processes of both scopes.
+- Not tested: macOS and Windows (no cgroups), a WSL2 or Linux without
+  systemd as pid 1, and a box made from Go.
+
+**A job left with "&", behind a prefix that copies the output** (real
+claude 2.1.339, Haiku, two runs, the same command with and without the
+prefix of the section above):
+`(for i in $(seq 1 10); do echo tick-$i; sleep 1; done) & echo launched`.
+- **Claude did not wait for the job,** in both runs: the `tool_result`
+  ("launched") came 0.1 s after the `tool_use`. With the prefix, the
+  copy of the output (`tee`) that the job still wrote to did not hold
+  the command open for claude. Claude waits for the command's process
+  to end, not for the end of its output.
+- **The job kept writing through our copy after its command returned,
+  and after claude exited:** our file got all 10 lines, live, one a
+  second. Claude's own `tool_result` had only "launched".
+- So the output of a job left with "&" can be streamed, as long as the
+  job does not send it elsewhere (`> file`, `> /dev/null`). The part
+  that reads it must outlive the prefix program: in the probe that was
+  `tee`, a process of its own. A prefix program in Go must hand the
+  reading to a process that stays, e.g. the supervisor, and must itself
+  end when bash ends, or claude would wait for it.
+- Not tested: a real `npm run dev`, and a job that writes to a file.
+
 ## SQLite as the store of run records
 
 Decided by the human on 2026-12-01 for `agent-start` (SD17).
