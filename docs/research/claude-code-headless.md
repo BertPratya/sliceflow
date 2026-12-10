@@ -149,6 +149,33 @@ with the model and the tokens of that call. No cost in USD.
   The `cost-state` covers the calls made before the stop, not the answer
   that was never made. One trial only.
 
+### Rebuilding the tokens of a run from the session file (2026-12-08)
+
+Checked on two session files of 2.1.339 runs (Haiku): a run with a
+background command (5 answers, 2 `result` lines), and the subagent run
+of 2026-12-07.
+
+- **The `assistant` entries, one per `message.id`, add up exactly to
+  claude's own totals.** Background run: input 12, output 756, cache
+  read 100,624, cache write 14,793, the same as `cost-state.modelUsage`
+  and the `modelUsage` of the last `result`. An answer that appears
+  twice has the same `usage` in both entries.
+- **Thinking tokens:** each answer has
+  `usage.output_tokens_details.thinking_tokens` (182 and 72 here); their
+  sum is the `thinkingTokens` of `cost-state` (254). They are a part of
+  `output_tokens`, not on top of it.
+- **The `usage` of a `result` line is the last turn only** (the second
+  `result` had output 239, against 756 for the run). Only its
+  `modelUsage` is the total.
+- **A subagent writes its own file:**
+  `<session id>/subagents/agent-<id>.jsonl` (with an
+  `agent-<id>.meta.json` next to it), next to the session file, and its
+  entries have `isSidechain: true`. The main file alone gave output 530
+  and cache write 12,838; with the subagent's file, 767 and 31,372,
+  which is `cost-state` exactly. So a reader must read both.
+- The session file is `<config>/projects/<folder name>/<session id>.jsonl`;
+  `<config>` is `~/.claude`, or `CLAUDE_CONFIG_DIR` when it is set.
+
 ### Plan limits
 
 The `rate_limit_event` has, for the `five_hour` and `seven_day` windows, a
@@ -1014,3 +1041,31 @@ Measured once, with git 2.53.0 on Linux, for the records of runs
   --git-common-dir` printed the `.git` folder of the main repository, so
   every worktree finds the same place.
 - Not tested: macOS and Windows, a bare repository, and older git versions.
+
+## The final answer and the prompt in the session file (2026-12-09)
+
+Measured once on Claude Code 2.1.340, with `claude -p "<prompt>" --model
+haiku --output-format stream-json --verbose --session-id <id>`, a run
+of one turn with no tools:
+
+- **The final answer is in the session file.** The text of the last
+  `assistant` entry was exactly the `result` text of the output stream.
+  One simple run only: a run with tools, several results, or a stop was
+  not compared.
+- **The prompt is in the session file twice:** as a `user` entry whose
+  `message.content` is the prompt as a string, and as `last-prompt`
+  entries (`lastPrompt`), three of them in this run, all the same.
+- **`is_error` is not in the session file,** as measured on 2026-12-02:
+  there is still no `result` entry. So the end of a run, and whether it
+  failed, still come from the output stream only.
+- The `result` line of 2.1.340 has 29 keys, e.g. `is_error`, `result`,
+  `subtype`, `stop_reason`, `terminal_reason`, `num_turns`,
+  `permission_denials`, `usage`, `modelUsage`, `total_cost_usd`,
+  `result_index`, `subagent_stats`, `safety_stops`.
+- Not measured: whether the error text of a failed run (e.g. a bad
+  model) is in the session file, or whether a session is saved at all
+  for such a run.
+- Claude Code deletes sessions older than `cleanupPeriodDays`, 30 days
+  by default (documented; not checked on this version). After that the
+  prompt and the answer are gone from the tool's files, which is why the
+  record keeps both, whole (SD22 of `agent-start`).
