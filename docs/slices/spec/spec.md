@@ -1271,7 +1271,7 @@ Check: e2e
 
 ## Out of scope
 
-- Submitting a spec, and the spec review: 0003c.
+- Submitting a spec, and the spec review: 0003.
 - Approval: 0004.
 - How `spec validate` treats a rule or decision marked removed after the first approval.
 - Warnings in `spec validate`, e.g. for a rule with only one example.

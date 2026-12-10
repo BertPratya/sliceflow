@@ -262,9 +262,8 @@ it. Recovery reads it.
   limit): `sliceflow` waits and retries; it does not count as the task
   failing. *Real* (checks or review fail): the counters and the ladder.
 - **Two kinds of state.** *History* (what happened to the slice) is in the
-  event log, in git. *Live* (which process runs, the usage of a run) is
-  local, in a SQLite database in the repo's `.git/sliceflow/` folder (decided
-  2026-12-01, `agent-start` SD17), not in git, and never a source of truth.
+  event log, in git. *Live* (which process runs, the last heartbeat) is
+  local in `.sliceflow/`, not in git, and never a source of truth.
 - **Time limits are per agent run, per role** (decided, the human). A
   worker, a reviewer, and a lead each have their own. Each fresh worker
   starts its own clock. Over a limit, a lead decides: continue, restart,
@@ -304,7 +303,7 @@ itself, through the agent tool's headless mode. There is one small adapter
 per tool, all the same shape: start, events, result, resume, stop.
 
 **Claude Code first** (decided, the human). Claude Code (`claude -p` with
-streaming JSON) comes in 0003a. Codex, through the Codex app server, comes
+streaming JSON) comes in 0003. Codex, through the Codex app server, comes
 in 0008. The first release needs both. Both give a stream of events and a
 session that can be resumed.
 
@@ -534,7 +533,8 @@ tools keep theirs outside too.
   - outputs print full, clickable paths.
 - Cleanup of worktrees left behind by a deleted repo: `git worktree prune`,
   later a `doctor` command. Watch path length on Windows.
-- `.git/sliceflow/` holds the live state of runs (1.8), never worktrees.
+- `.sliceflow/` inside the repo holds only live state (1.8), never
+  worktrees.
 
 **Reused, with setup** (decided, the human). A new worktree has only
 tracked files: no `.env`, no installed packages, and ports clash.

@@ -213,7 +213,7 @@ None
   knows only events and states. It reads no file and runs no git. The
   current title and description are worked out in the same package, in
   the same pass over the events, as `State.Detail`.
-  Why: the state machine is the core that 0003a to 0005 grow, and a
+  Why: the state machine is the core that 0003 to 0005 grow, and a
   package with no files or git is tested with plain lists of events.
   The title is not a state (SD36), but it is replayed from the same
   events in the same loop, so one `Replay` gives both, and `status`,
