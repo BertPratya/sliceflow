@@ -14,6 +14,7 @@ Usage:
   sliceflow <command> [options]
 
 Commands:
+  agent  Send messages to coding agents, and show them
   slice  Make, see, and change slices
   spec   Print the spec template, and find problems in specs
 

@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"github.com/BertPratya/sliceflow/internal/cli/agentcmd"
 	"github.com/BertPratya/sliceflow/internal/cli/command"
 	"github.com/BertPratya/sliceflow/internal/cli/slicecmd"
 	"github.com/BertPratya/sliceflow/internal/cli/speccmd"
@@ -16,6 +17,7 @@ type CommandRegistry struct {
 // them with no other change.
 var commands = CommandRegistry{
 	Groups: map[string]command.Group{
+		"agent": agentcmd.Group,
 		"slice": slicecmd.Group,
 		"spec":  speccmd.Group,
 	},
