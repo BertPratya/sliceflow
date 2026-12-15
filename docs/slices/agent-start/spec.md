@@ -311,7 +311,7 @@ Check: e2e
 An agent has at most one process at a time. Messages sent to it at the
 same moment, from any client, all reach that one process, in the order
 sliceflow got them, and none is lost. If the agent's process is still
-ending after its input was closed, `agent send` does not wait: the
+ending after its answer, `agent send` does not wait: the
 agent's supervisor
 keeps the message, sliceflow prints "Sent to agent <n>. It starts when
 the agent's current work ends." and exits with code 0, and when that
@@ -323,8 +323,8 @@ Check: e2e
   same moment, with "Remember kiwi." and "Remember plum.",
   **Then** the agent has one process, and both messages are in its
   session file, in one conversation.
-- **Example:** **Given** agent 3 answered, its input was closed, and
-  its process is still ending,
+- **Example:** **Given** agent 3 answered, and its process is still
+  ending,
   **When** I run `sliceflow agent send --agent 3 "Go on"`,
   **Then** sliceflow prints
   "Sent to agent 3. It starts when the agent's current work ends."
@@ -396,17 +396,16 @@ so no idle process is left behind.
 
 Uses: none
 
-### Rule `input-closed-at-answer`: the process ends by itself
+### Rule `process-ends-at-answer`: the process ends by itself
 
-When the agent gives an answer, and no background command it started
-still runs, its supervisor closes the agent's input. While a background
-command runs, the input stays open, so the agent still gets new
-messages at once; when the command ends, in any way, the agent goes on
-by itself, and its input is closed at its next answer with none
-running. After the close, the agent still handles messages it already
-got, then its process ends by itself, and its supervisor ends after
-it. Nothing of the conversation is lost: the next message goes on with
-it.
+When the agent has answered, and nothing it started still runs in the
+background, its process ends by itself, and its supervisor ends after
+it. Before it ends, the agent still handles the messages it already
+got. While something it started still runs, its process stays, so new
+messages reach the agent at once; when that ends, in any way, the
+agent goes on by itself, and its process ends after its next answer
+with nothing running. Nothing of the conversation is lost: the next
+message goes on with it.
 Check: e2e
 
 - **Example:** **Given** I ran `sliceflow agent send "Say hi."`, which
@@ -570,7 +569,7 @@ Check: e2e
 - On macOS, stopping the agent when its supervisor dies (Linux has `Pdeathsig`; macOS needs another way). In the backlog.
 - Windows (0015).
 - sliceflow's own permissions for agents (design 1.9).
-- Asking the user: permission prompts and the agent's questions, shown to a client and answered there (0003b, with `--permission-prompt-tool stdio`). Open for then: which client's answer counts when several watch; a request that comes after the input was closed (SD11); a request when nobody watches.
+- Asking the user: permission prompts and the agent's questions, shown to a client and answered there (0003b, with `--permission-prompt-tool stdio`). Open for then: which client's answer counts when several watch; a request that comes after the process began to end (SD11); a request when nobody watches.
 - Moving an agent to another slice, and what the agent is told about it. In the backlog, with how the move is recorded.
 - A command to inspect what sliceflow did not expect in an agent tool's output. It is for developers, not part of the normal workflow. sliceflow records it in its database, and shows it nowhere else (decided 2026-12-14, the human). In the backlog.
 
@@ -677,28 +676,35 @@ Check: e2e
   Cost: one small row per model call; a label not recorded now is
   missing from older rows.
   Rule: tokens-per-call
-- **SD11.** The supervisor closes the agent's input at an answer (a
-  result), but only when no background command of the agent still
-  runs (changed 2026-12-14, the human). While one runs, the input stays
-  open, so the agent can be talked to. The agent then ends by itself.
-  The next message resumes the session in a new process.
-  Why: closing loses nothing (waiting messages are still handled),
-  resuming within minutes is cheap (measured, 2026-12-13), and no
-  process waits for a stop that does not exist yet. Closing at the
-  first answer instead would leave an agent that waits for a background
-  command unable to get messages, for as long as the command runs,
-  maybe forever (a dev server); and after an interrupt, closing killed
-  the background command (measured 2026-12-13). The tool reports what
-  runs: Claude Code sends the whole list with each change, and a
-  command that dies from outside is reported within 10 ms (measured
-  2026-12-14). 0003b keeps the rule and adds a wait before the close.
+- **SD11.** After an answer, the agent's process ends by itself, but
+  only when nothing the agent started still runs in the background
+  (changed 2026-12-14, the human). While something runs, the process
+  stays, so the agent can be talked to. The next message resumes the
+  session in a new process. This holds for every agent tool; how a
+  tool is made to end, and how it reports what still runs, is decided
+  per tool in the plan (changed 2026-12-15, the human: the mechanism
+  was measured for Claude Code only).
+  Why: ending loses nothing (messages already sent are still handled),
+  resuming within minutes is cheap (measured with Claude Code,
+  2026-12-13), and no process waits for a stop that does not exist
+  yet. Ending at the first answer instead would leave an agent that
+  waits for a background command unable to get messages, for as long
+  as the command runs, maybe forever (a dev server); and after an
+  interrupt, ending killed the background command (measured with
+  Claude Code, 2026-12-13). Claude Code reports what runs: it sends the
+  whole list with each change, and a command that dies from outside is
+  reported within 10 ms (measured 2026-12-14). 0003b keeps the rule
+  and adds a wait before the end.
   Not chosen: keeping the process until it is killed, because idle
-  agents would pile up with no way to stop them before 0003c.
+  agents would pile up with no way to stop them before 0003c. And not
+  a rule per tool, because the user should see the same behavior from
+  every agent tool.
   Cost: a message sent in the short moment while the process ends
   waits for it to end, then resumes the session. An agent whose
   background command never ends keeps its process until 0003b closes
-  idle agents.
-  Rule: input-closed-at-answer
+  idle agents. So does an agent whose tool cannot report what still
+  runs: its process stays after each answer.
+  Rule: process-ends-at-answer
 - **SD12.** While they live, sliceflow records the pids of the agent's
   supervisor and of its process, and clears them when they end; it also
   records when the agent last started working and last went idle.
@@ -773,7 +779,7 @@ Check: e2e
   Rule: conversation-deleted
 
 - **SD19.** A message sent while the agent's process is still ending,
-  after its input was closed, is kept by its supervisor and delivered
+  after its answer, is kept by its supervisor and delivered
   when that process ends; `agent send` does not wait for it.
   Why: the moment is short, but `agent send` must not depend on how
   long it is.

@@ -89,7 +89,7 @@ step.
    decided); before `init`, such lines are kept as error text.
 2. **Detached supervisor (lab).** `send` starts `sliceflow agent
    supervise` detached; the supervisor starts Claude. The terminal can
-   close. `input-closed-at-answer`.
+   close. `process-ends-at-answer`.
 3. **Records (lab).** `internal/agentstore`: the schema, agent numbers,
    messages, settings, process ids. `agent-database`, `agent-numbers`,
    `message-recorded`, `process-recorded`.
@@ -256,8 +256,13 @@ the human):
 - **Start** a new session or resume one, with the settings. The adapter
   starts its tool itself, in its own way, and returns a running session.
 - On that session: **send** a message, a stream of **normalized events**,
-  **close the input**, change a setting while it runs, and **wait** for
-  the end.
+  **finish** (let the tool end by itself once its work is done), change
+  a setting while it runs, and **wait** for the end.
+- An event that says the tool has answered **and nothing it started
+  still runs**. The supervisor decides when to end the tool; the
+  harness decides how, and how it knows what still runs (TD15). A
+  harness that cannot know does not list this in its capabilities, and
+  the supervisor then keeps its process after each answer.
 - Where its session file is, and how to read model calls from it.
 - **Capabilities:** the list of what this harness can do.
 
@@ -468,6 +473,28 @@ None
   It is decided again with owning every process the agent starts (in
   the backlog, for 0003c or 0010). With Claude Code it has never
   happened: its commands never get its standard output.
+
+- **TD15.** How Claude Code ends after an answer (SD11, rule
+  `process-ends-at-answer`): the adapter keeps the last list of
+  background commands, from each `background_tasks_changed` line, which
+  carries the whole list. On a `result` when that list is empty, it
+  reports "answered, nothing running", and finish closes Claude's
+  standard input; Claude then handles what it already got, and exits
+  by itself. While the list is not empty, nothing is closed. A command
+  that ends, in any way, makes Claude go on by itself (a new `init`,
+  then a new `result`), so the check runs again (decided 2026-12-15,
+  the human).
+  Why: measured with Claude Code 2.1.346 (2026-12-13, 2026-12-14):
+  closing stdin ends it without losing messages, and the list is
+  reported within 10 ms of a change, also for a command killed from
+  outside. The spec says only what the user sees, so another tool,
+  e.g. Codex in 0008, can end in its own way.
+  Not chosen: the supervisor reading Claude's lines itself, because the
+  supervisor must not know any tool's format.
+  Cost: the adapter depends on `background_tasks_changed` coming before
+  the `result`; if a version stops sending it, the list stays empty and
+  the input is closed at each answer, as before SD11 changed. A
+  `result` with no list seen yet counts as empty.
 
 ## Risks and rollout
 
