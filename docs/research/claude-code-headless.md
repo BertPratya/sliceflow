@@ -1069,3 +1069,555 @@ of one turn with no tools:
   by default (documented; not checked on this version). After that the
   prompt and the answer are gone from the tool's files, which is why the
   record keeps both, whole (SD22 of `agent-start`).
+
+## Does a run end while its stdin is open? (2026-12-11)
+
+Six runs on **2.1.345**, Haiku, `-p --input-format stream-json
+--output-format stream-json --verbose --session-id <id> --allowedTools
+Bash`, in a scratch repo. A Python script sent the prompt as one line on
+standard input, `{"type":"user","message":{"role":"user","content":"..."}}`,
+then kept standard input open or closed it, and timed every line.
+
+| Run | Standard input | Prompt | What happened | Exit code |
+|---|---|---|---|---|
+| A | kept open | "Say hi." | `result` at 2.2 s, then **nothing for 38 s**; claude still running. Closed by us at 40 s: exited 0.6 s later | 0 |
+| B | closed right after the prompt | "Say hi." | `result` at 1.9 s, exited at 2.8 s | 0 |
+| C | closed after the first `result` | a background command (15 s), "wait for it" | claude waited itself (one turn, a second `task_started`); one `result` at 19.7 s; exited 0.6 s later | 0 |
+| D | kept open | the same as C | one `result` at 25.2 s, then nothing; still running at 50 s; closed by us: exited 0.6 s later | 0 |
+| E | closed right after the prompt | a background command, "do not wait, reply started" | `result` "started" at 4.5 s; at 18.2 s `task_updated`, `task_notification`, a second `init`, a new turn, a second `result` at 19.5 s; exited at 20.0 s; `done.txt` was written | 0 |
+| F | closed after the first `result` | the same as E | the same as E: second turn and second `result` at 19.0 s, exited at 19.6 s; `done.txt` was written | 0 |
+
+- **While standard input is open, claude never ends by itself.** After
+  its answer it waits for the next message, and writes nothing. So a
+  supervisor that keeps the pipe open must decide itself when the run is
+  over, and close it.
+- **Closing standard input is a clean end:** claude exits with code 0
+  about 0.6 s later, in every run here.
+- **Closing standard input does not cut a background command short.**
+  With standard input closed (right after the prompt, or after the first
+  `result`), claude still waited for its background command, made a
+  second turn and a second `result`, and only then exited: the same as a
+  one-shot `claude -p "prompt"` (see "Background commands, leftover jobs,
+  and subagents").
+- **So the prompt can always go in on standard input.** Closed at once,
+  the run behaves like a one-shot run. Kept open, more messages can be
+  sent, and the run ends only when the supervisor closes the pipe.
+- No "no stdin data received" warning on standard error in any run: the
+  prompt came within the 3 s.
+- Not tested: a second message sent while a background command runs,
+  closing standard input in the middle of a turn, and macOS.
+
+## Changing the model, effort, permissions, and tools in a run (2026-12-13)
+
+Measured on **2.1.346**, Haiku, `-p --input-format stream-json
+--output-format stream-json --verbose`, standard input kept open, in a
+scratch repo. Each request is one JSON line on standard input, e.g.
+`{"type":"control_request","request_id":"r1","request":{"subtype":"set_model","model":"sonnet"}}`.
+Claude answers each one with a `control_response` (`success`, or `error`
+with `error_code`), also between turns, while no turn runs. Six runs, one
+each. This adds to "What can change during a run" (2026-12-01).
+
+In this section a **turn** is one message sent to claude and all the work
+it does for it (several model calls and tool calls), up to its `result`.
+It is not claude's `num_turns`, which counts model calls. "Mid-turn" means
+the change was sent while that work was still going on, before the
+`result`.
+
+**Which requests exist** (one run, no turn, the answers as Claude gave
+them):
+
+| Request | Answer |
+|---|---|
+| `set_model` `{"model":"sonnet"}` | success, `{"model":"claude-sonnet-5-5"}` |
+| `set_permission_mode` `{"mode":"acceptEdits"}` | success, and a `system/status` line with the new `permissionMode` |
+| `set_max_thinking_tokens` `{"max_thinking_tokens":1024}` | success (its effect not checked) |
+| `set_effort` | error: `Unsupported control request subtype: set_effort` |
+| `set_allowed_tools` | error: `unsupported_request` |
+| `apply_flag_settings` `{"settings":{"effortLevel":"low"}}` | success |
+| `apply_flag_settings` `{"settings":{"permissions":{"allow":["Bash(touch *)"]}}}` | success |
+| `get_settings` | success: `effective` (the merged settings), `sources` (user settings, then `flagSettings` with what we applied), and `applied` (`model`, `effort`, ...). After the requests above: `applied.effort` = `low`, `applied.model` = `claude-sonnet-5-5` |
+
+The names were found with `strings` on the claude binary, then tried. The
+list is not documented, and `get_settings` returns the user's whole
+settings: never copy its answer into a log.
+
+**What each change does in the middle of a turn.** The prompt asked for
+three steps, one tool call each: a 6 s command (`timeout 10 sleep 6;
+echo one`), then `touch b.txt`, then the Write tool into `c.txt`. The
+request was sent 1 s after the first `tool_use`, while the command ran.
+
+| Change, sent mid-turn | What happened |
+|---|---|
+| `set_model` sonnet (with `--effort high`) | The rest of the **same turn** used Sonnet: every `assistant` line after the command had `model: claude-sonnet-5-5`. The `result` listed both models. As on 2.1.332: the switch takes effect at the next call to the model. |
+| `apply_flag_settings` `effortLevel: low` (same run) | **No effect in that turn:** every API call of the turn kept `output_config.effort: high` in the session file. |
+| none (baseline, `--allowedTools "Bash(timeout *)"`) | `touch` denied ("needs approval"), Write denied. Only step 1 worked. |
+| `set_permission_mode` `acceptEdits` | `touch` and Write both **allowed in the same turn**; both files exist. |
+| `apply_flag_settings` `permissions.allow: ["Bash(touch *)","Write"]` | the same: both allowed in the same turn. |
+| `apply_flag_settings` `permissions.deny: ["Bash(touch *)","Write"]`, started with `--allowedTools Bash Write` | `touch` denied ("Permission to use Bash with command touch b.txt has been denied.", `decision_reason_type: subcommandResults`), Write denied (`decision_reason_type: rule`). A deny added mid-run beats an allow given with a flag. |
+
+**Effort between turns** (two runs: "Say hi.", then `apply_flag_settings`
+`effortLevel: low`, then "Say bye."). The session file's `api-request`
+entries had `output_config.effort` `high`, `high`, then `low`, `low` with
+`--effort high`; and `medium`, `medium`, then `low`, `low` with no
+`--effort` flag. So the effort changes **at the next turn**, and the
+setting beats the `--effort` flag.
+
+- **A permission is checked when the tool call runs, not when the model
+  asks for it.** In the `acceptEdits` and the allow runs, the model asked
+  for `touch` (at 1.8 s) before the change (at 2.7 s), and the call waited
+  for the first command; it ran after the change, under the new rule.
+- **Tools cannot be added or removed in a run; only allowed or denied.**
+  There is no request for the tool list (`set_allowed_tools` is not
+  supported). A deny rule added mid-run keeps the tool in the agent's
+  list: asked in the next turn, the agent said Write was still in its
+  list, tried it, and was denied again. This differs from
+  `--disallowedTools` at the start, which takes the tool away (see "A
+  denial in the output stream").
+- **So, of the four, three change in the same turn and one waits:** the
+  model (at the next model call), the permission mode, and the
+  permission rules change mid-turn; the effort changes at the next turn.
+- The `init` line of the second turn had 33 tools, against 25 in the
+  first, in every run with two turns. Not looked into (likely the user's
+  MCP servers, connected after the start).
+- Not tested: what `set_max_thinking_tokens` does, `apply_flag_settings`
+  with other keys, a change while the model is writing (not between
+  calls), and macOS.
+
+## New, resume, two processes on one session, and interrupt (2026-12-13)
+
+Measured on **2.1.346**, Haiku, `-p --input-format stream-json
+--output-format stream-json --verbose`, in a scratch repo, one run each.
+Each message was sent on standard input; for a one-message run, standard
+input was closed 0.2 s after it.
+
+**New and resume:**
+
+| Run | Flags | What happened |
+|---|---|---|
+| new | `--session-id X` (X: a new UUID), "Remember the secret word: mango." | answered "ok", exit 0; every line had `session_id` X; the session file is `<X>.jsonl` |
+| resume | `--resume X`, "What was the secret word?" | answered "mango", exit 0; every line had `session_id` **X**: `--resume` keeps the id and writes on in the same file. The SessionStart hook ran as `SessionStart:resume` |
+| the same id again | `--session-id X` | exit 1 at once: `Error: Session ID X is already in use.` (as on 2.1.335) |
+| no flag | the same question | a new session with a new id; the agent knew no secret word |
+
+- So there is no separate "resume" step: `--resume <id>` is a flag of
+  the process that starts. A message to an existing session is sent by
+  starting a process with `--resume <id>` and the message, or by writing
+  it to a process of that session that is still alive (its standard
+  input still open). A process started with neither flag begins a new
+  session, with no memory of the old one.
+- `--fork-session` (from the help: "When resuming, create a new session
+  ID instead of reusing the original") was not run.
+
+**Two processes on one session at the same time.** Process A: `--resume
+X`, standard input kept open, "Reply only ready.", then idle. While A was
+alive, process B: `--resume X`, "Remember a second secret word: kiwi.",
+then closed. Then A got "List every secret word you were told", and
+later, after both ended, two new processes resumed X with the same
+question.
+
+- **No error anywhere.** B started, answered "ok", and exited 0 while A
+  was alive. A answered "mango" only: it never saw B's message.
+- **The session file forked.** Both processes wrote into `<X>.jsonl`.
+  B's "kiwi" message and A's next message have the **same
+  `parentUuid`**: two branches from one point. Each later `--resume X`
+  answered "mango" only: it followed A's branch (the last one written),
+  and **B's "kiwi" was lost** without a word.
+- So claude does not guard a session against a second process. Whoever
+  starts processes must allow only one per session at a time.
+
+**`interrupt`.** One process, standard input open, the prompt "With Bash
+run: timeout 40 sleep 25; echo one . Then run: echo two . Then reply
+done." The request
+`{"type":"control_request","request_id":"i1","request":{"subtype":"interrupt"}}`
+was sent 2 s after the first `tool_use`, while the 25 s command ran.
+
+- Answered at once: `control_response` `success`, `{"still_queued":[]}`.
+- The running command got a `tool_result` with `is_error: true`: "The
+  user doesn't want to proceed with this tool use. The tool use was
+  rejected ...". No `sleep` was left running afterwards.
+- A `result` at once (0.01 s after the request): `subtype:
+  error_during_execution`, **`is_error: true`**, `terminal_reason:
+  aborted_tools`, `result` missing, and `errors: ["[ede_diagnostic]
+  result_type=user last_content_type=n/a stop_reason=tool_use"]`. The
+  same shape as a SIGINT (see "SIGTERM, SIGINT, SIGKILL, and the
+  thread").
+- **The process stayed alive.** A next message, 3 s later ("Did the
+  first command finish?"), was answered normally: "No, the first command
+  was stopped before it printed "one"". Closing standard input then gave
+  exit 0.
+- So `interrupt` stops the current work and keeps the session and its
+  process; an `is_error: true` result can mean "interrupted", not
+  "failed". Only the sender knows which.
+- Not tested: interrupt while the model is writing, interrupt with
+  background commands, `still_queued` with messages queued, and macOS.
+
+## A message sent while the agent works (2026-12-13)
+
+Measured once on **2.1.346**, Haiku, standard input open,
+`--allowedTools Bash`. The prompt: "With Bash run: timeout 30 sleep 12;
+echo one . Then reply done." Two seconds after the `tool_use`, while the
+command ran, a second message went in on standard input: "Also: before
+you reply, run with Bash: echo extra > extra.txt".
+
+- **The message joined the work in progress.** The command finished at
+  15.2 s; the agent's next model call ran `echo extra > extra.txt`, then
+  replied "Done. The sleep ran and printed `one`. I also wrote `extra`
+  ...". **One `result` for both messages**, not two. `extra.txt` exists.
+- **It waited for the next model call.** It did not cut the running
+  command short; the agent saw it only after the command ended.
+- **The output stream shows nothing of it.** No line on standard output
+  echoes the second message or says it was taken. A reader of the stream
+  alone cannot tell that it arrived.
+- **The session file shows it:** a `queue-operation` `enqueue` when it
+  came in, an `attachment` of type `queued_command` with the text, and a
+  `queue-operation` `remove` with `"reason": "absorbed_mid_turn"` when
+  the agent took it. The model got it as a system text: "The user sent a
+  new message while you were working: ...".
+- So a message to a live process is safe to send at any time: during
+  work it joins the current task, and between tasks it starts a new one
+  (see "Changing the model in a run"). The `still_queued` list in the
+  answer to `interrupt` is likely about such messages. Not tested.
+- Not tested: a message that arrives while the model is writing, several
+  messages queued at once, and a queued message followed by `interrupt`.
+
+## Lost messages, interrupt with a queue, and closing with work pending (2026-12-13)
+
+Measured on **2.1.346**, Haiku, standard input open, `--allowedTools
+Bash`, one run each. "Task" below: one message and the work done for it,
+up to its `result`.
+
+**Three messages sent fast while the agent works.** Prompt: "With Bash
+run: timeout 30 sleep 10; echo one . Then reply done." Two seconds after
+the `tool_use`, three messages 0.1 s apart, each "Also run with Bash:
+echo a > m1.txt" (then `b > m2.txt`, `c > m3.txt`).
+- All three were taken, at the next model call after the command: the
+  agent ran one command for all three (`echo a > m1.txt && echo b >
+  m2.txt && echo c > m3.txt`). All three files exist. **One `result`**
+  for the four messages.
+
+**A message sent right around the `result`.** Prompt: "Reply only the
+word ready.", then "Reply only the word second.", sent once as soon as
+the `assistant` line with "ready" came (before the `result`), and once as
+soon as the `result` came.
+- Both times: the first `result` ("ready"), then **a new `system/init`
+  line**, then "second" and a second `result`. The message sent before
+  the `result` was not taken into the first task: the agent had no model
+  call left to make. No message was lost.
+- **Each new task starts with a `system/init` line** (also seen in every
+  run with two tasks). So `init` says "started working" and `result` says
+  "stopped working".
+
+**`interrupt` with a message waiting.** Prompt: a 15 s command, then
+"reply done". Two seconds after the `tool_use`, a message "Also run with
+Bash: echo q > q.txt"; one second later, `interrupt`.
+- The interrupt answered `still_queued: []`, stopped the command, and
+  wrote a `result` with `is_error: true`, as before.
+- **Then the agent went straight on, by itself:** 0.01 s after that
+  `result`, a new `system/init`, and a new task with the queued message.
+  The agent **ran the interrupted command again** (`timeout 30 sleep 15;
+  echo one`) and the queued `echo q > q.txt`; `q.txt` exists. A third
+  message, sent during that task, was taken into it (`absorbed_mid_turn`
+  in the session file).
+- The session file shows the queued message `dequeue`d at the moment of
+  the interrupt. The model got the history as "[Request interrupted by
+  user for tool use]" followed by the queued message.
+- So **an interrupt does not stop the agent when a message is waiting:**
+  the waiting message starts a new task at once, and the agent may redo
+  what was interrupted. `still_queued` was empty, so it does not report
+  such a message.
+
+**`interrupt` with a background command.** Prompt: a background command
+(`timeout 60 sleep 41; echo bg > bg.txt`), then a foreground one
+(`timeout 30 sleep 22; echo fg`). `interrupt` 3 s after the second
+`tool_use`. `ps` was read every 5 s.
+- The foreground command stopped at once (`task_notification`
+  `"status":"stopped"`), and a `result` with `is_error: true` came.
+- **The background command kept running** after the interrupt (still
+  there 10 s later), and no line said so. The agent was idle.
+- **Closing standard input 12 s later killed it:** `task_updated`
+  `"status":"killed"`, `task_notification` `"status":"stopped"`; the
+  process exited with code **1**, and `bg.txt` was never written.
+- Compare (one more run, no interrupt): a background command, the
+  `result` "started", then standard input closed. Claude **waited** for
+  the command (15 s), started a task for its end by itself (`init`, a
+  second `result`), and exited **0**; the file was written. So whether
+  closing standard input waits for a background command or kills it
+  depends on what came before: after an interrupt, it killed it. One run
+  each; the cause is not known.
+
+**Closing standard input with a message waiting.** Prompt: a 10 s
+command, then "reply done". Two seconds after the `tool_use`, a message
+"Also run with Bash: echo z > z.txt", and standard input closed 0.1 s
+later.
+- **The waiting message was still handled:** after the command, the
+  agent ran `echo z > z.txt`, wrote one `result` for both, and exited 0.
+  `z.txt` exists. Closing standard input loses nothing already sent.
+
+Not tested: an interrupt while the model is writing, an interrupt with
+several messages waiting, and macOS.
+
+## The cost of closing a process and resuming the session (2026-12-13)
+
+Measured on **2.1.346**, Haiku, a one-word answer each time. The `usage`
+of each `result` (one model call each):
+
+| Run | input | cache write | cache read | time |
+|---|---|---|---|---|
+| new session, "Say hi" | 2 | 8,597 | 12,403 | 1.4 s |
+| the same session resumed in a new process, 30 s later, "Say hi" | 2 | 8,018 | 13,021 | 1.5 s |
+| one live process, first message "Say hi" | 2 | 0 | 21,000 | 1.4 s |
+| the same live process, second message 30 s later, "Say bye" | 2 | **10,115** | 13,021 | 1.1 s |
+
+- **Resuming 30 s later cost about the same as a second message to a
+  live process:** both wrote about 8,000 to 10,000 tokens to the cache
+  and read about 13,000. A live process did not save the cache write.
+- The likely cause: the second task of a live process lists 33 tools,
+  against 25 in the first (seen in every two-task run today), so the
+  start of the prompt changes and part of the cache must be written
+  again. Not checked.
+- The cache read of 21,000 with no write in the live process's first
+  message came from the runs just before it (the same prompt start).
+- One run each, tiny answers; a long session has much more history,
+  and its cache matters more.
+- **Resumed again about 6.5 minutes after the last run** (nothing ran in
+  between): input 2, cache write **64**, cache read **21,014**, 1.3 s.
+  So the cache had **not** expired after 6.5 minutes: the resume read
+  almost everything from it. The cache's lifetime for Claude Code is not
+  known here: the API's default is 5 minutes, and a 1-hour lifetime
+  exists. A resume after more than an hour was not measured.
+
+## Our own id on a message, and the order of a conversation (2026-12-13)
+
+Measured on **2.1.346**, Haiku, standard input open, `--allowedTools
+Bash`. Each message we sent carried a `uuid` of our own:
+`{"type":"user","uuid":"<our uuid>","message":{"role":"user","content":"..."}}`.
+Message 1 ("run a 8 s command, then reply done") at the start; message 2
+("Also run with Bash: echo two") 2 s after the `tool_use`, while the
+command ran; message 3 ("Reply only the word three.") 1 s after the
+first `result`. One run with `--replay-user-messages`, one run of one
+message without it.
+
+**On standard output:**
+- **`command_lifecycle` lines, for each message that has our `uuid`**
+  (with or without `--replay-user-messages`; none in the earlier runs,
+  whose messages had no `uuid`):
+  `{"type":"command_lifecycle","command_uuid":"<our uuid>","state":"queued"|"started"|"completed",...}`.
+  - Message 1: `queued` and `started` at once (0.24 s); `completed` at
+    12.40 s, with the `result`.
+  - Message 2 (sent mid-task at 3.71 s): `queued` at 3.71 s, **`started`
+    at 10.01 s**, when the agent took it after the command, and
+    `completed` at 12.40 s, just before message 1's `completed`: it ended
+    with the task it joined.
+  - Message 3 (sent while idle): `queued`, `started`, then `completed`
+    with its own `result`.
+  - So, unlike the stream without ids (see "A message sent while the
+    agent works"), **the output stream now says when each message was
+    received, taken, and done.**
+- **`--replay-user-messages` echoes each message** as a `user` line with
+  our `uuid` and `"isReplay": true`, at the moment the agent takes it
+  (message 2 at 9.99 s, not when it was sent).
+
+**In the session file:**
+- **A message that starts a task keeps our id:** messages 1 and 3 are
+  `user` entries whose `uuid` is ours.
+- **A message taken mid-task is not a `user` entry.** It is an
+  `attachment` of type `queued_command` with `source_uuid` = our id,
+  and a `queue-operation` `remove` with `commandUuid` = our id and
+  `"reason": "absorbed_mid_turn"`.
+- So every message we send can be found in the session file by our own
+  id, in one of these two places.
+
+**The order of a conversation:**
+- **Each entry has a `uuid` and a `parentUuid`**, the entry before it: a
+  chain from the first message to the last. A fork (two processes, see
+  "New, resume, two processes on one session, and interrupt") is two
+  entries with the same parent.
+- **Each task's entries share a `promptId`:** message 1's `user` entry
+  and its tool results had one `promptId`, message 3 another. Message 2,
+  taken mid-task, joined message 1's work and has no `promptId` of its
+  own (an attachment has none).
+- **Timestamps are not in order.** The `queued_command` attachment of
+  message 2 has the time it was sent (10:23:28.031) but sits after an
+  entry of 10:23:34.312. Order by the chain of `parentUuid` (or by line
+  in the file), never by time.
+- No entry has a running number. The order is the chain itself.
+- The `command_lifecycle` lines are not in the session file.
+- Not tested: an id that is not a UUID, the same id twice, an id on a
+  message sent with `interrupt` pending, and how a resumed process
+  links its first entry (its `parentUuid`) to the old chain.
+- **The stream and the session file share ids** (checked on the same
+  run): every `assistant` and `user` line on standard output has the
+  same `uuid` as its entry in the session file (5 `assistant` and 2 tool
+  `result` lines, and messages 1 and 3). The `system` lines (`init`,
+  `task_started`, `thinking_tokens`, hooks), the `result` lines, and
+  the replay of a mid-task message (message 2, which is an attachment in
+  the file, with a uuid of its own) have uuids that are **not** in the
+  file. So a reader of the live stream always knows the id of the last
+  step of the conversation, as the file will have it.
+
+## Does a resume keep the model and the effort? (2026-12-13)
+
+Measured once on **2.1.346**, one session, four processes in a row, each
+"Reply only ok.":
+
+| Process | Flags and requests | Model of the answer | Effort (`output_config.effort` in the session file) |
+|---|---|---|---|
+| 1 | new, `--model haiku --effort high` | haiku | high |
+| 2 | `--resume`, no flags | **haiku** | **medium** |
+| 3 | `--resume`, then `set_model` sonnet and `apply_flag_settings` `effortLevel: low` before the message | sonnet | low |
+| 4 | `--resume`, no flags | **sonnet** | **medium** |
+
+- **A resume keeps the model last used** in the session, also one chosen
+  with `set_model` mid-run (process 4).
+- **A resume does not keep the effort:** it falls back to the default
+  (medium here) every time.
+- So whoever resumes a session must pass the effort again (`--effort`,
+  or `apply_flag_settings`), and should pass the model too: keeping it
+  is not documented.
+- Not tested: the permission mode after a resume.
+
+## Asking the user: permission prompts and questions over stdio (2026-12-13)
+
+Measured on **2.1.346**, Haiku, `-p --input-format stream-json
+--output-format stream-json --verbose --permission-prompt-tool stdio`,
+one run each. A script answered Claude's requests on standard input.
+
+**With `--permission-prompt-tool stdio`, Claude asks instead of
+refusing.** When a tool call needs approval, Claude writes a
+`control_request` on standard output and **waits** for the answer:
+
+```json
+{"type":"control_request","request_id":"6bff…","request":{"subtype":"can_use_tool",
+ "tool_name":"Bash","display_name":"Bash",
+ "input":{"command":"touch b.txt","description":"Create empty file b.txt ..."},
+ "description":"Create empty file b.txt ...",
+ "permission_suggestions":[
+   {"type":"addRules","rules":[{"toolName":"Bash","ruleContent":"touch b.txt"}],"behavior":"allow","destination":"localSettings"},
+   {"type":"addDirectories","directories":["<repo>"],"destination":"session"},
+   {"type":"setMode","mode":"acceptEdits","destination":"session"}],
+ "blocked_path":"<repo>/b.txt","tool_use_id":"toolu_…"}}
+```
+
+The answer is a `control_response` with the same `request_id`:
+`{"type":"control_response","response":{"subtype":"success","request_id":"6bff…","response":{...}}}`.
+
+| Answer (`response`) | What happened |
+|---|---|
+| `{"behavior":"allow","updatedInput":<the input>}`, 2 s later | the command ran, `b.txt` exists, `permission_denials` empty |
+| `{"behavior":"deny","message":"The user said no: do not create files."}` | `tool_result` with `is_error: true` and **our message as its text**; the agent did not retry and told the user why; the denial is in `permission_denials` |
+| allow, sent **150 s** later | Claude waited the whole time, with no line and no time-out, then ran the command; exit 0 |
+| allow with `"updatedPermissions":[{"type":"setMode","mode":"acceptEdits","destination":"session"}]` (one of the suggestions) | the command ran, and **the next command (`touch d.txt`) did not ask**: the mode stayed for the session |
+
+- The request has everything a user needs to decide: the tool, its
+  input, the agent's own description of the call, the path that is
+  blocked, and Claude's own suggestions for "always allow" (a rule, a
+  folder, or a mode).
+- No `system/permission_denied` line comes when Claude asks: it comes
+  only when Claude refuses by itself (see "A denial in the output
+  stream").
+
+**The agent's own questions (`AskUserQuestion`).** Prompt: "Use the
+AskUserQuestion tool to ask me one question: which color I like, with
+the options Red and Blue. Then reply with my answer."
+- **With the flag,** the question came as a `can_use_tool` request for
+  the tool `AskUserQuestion`, with `"requires_user_interaction": true`
+  and the questions in `input.questions` (each with `question`,
+  `header`, `options` with `label` and `description`, and
+  `multiSelect`). The answer: `allow`, with `updatedInput` = the same
+  input plus `"answers":{"Which color do you like?":"Blue"}`. The tool
+  result was "Your questions have been answered: "Which color do you
+  like?"="Blue". ...", and the agent replied "You picked **Blue**."
+- **Without the flag, the agent has no `AskUserQuestion` tool at all:**
+  its tool search found none, and it asked the question as plain text
+  in its final answer instead, then ended.
+
+- So with `--permission-prompt-tool stdio`, whoever holds standard input
+  can show every permission prompt and every question to a user, and
+  send the answer back; the agent waits, with no time limit seen.
+- Not tested: a request left unanswered for hours, `interrupt` while a
+  request waits, the process ending (standard input closed) while a
+  request waits, several requests at once (parallel tool calls), the
+  `addRules` suggestion (its `destination` is `localSettings`, a file in
+  the user's repo), the other permission modes, and macOS.
+
+## A program of ours around every command: `CLAUDE_CODE_SHELL_PREFIX` (2026-12-14)
+
+Claude Code 2.1.346, headless (`-p`, stream-json out, `--model haiku`,
+`--permission-mode bypassPermissions`), Linux (WSL2). The environment
+variable `CLAUDE_CODE_SHELL_PREFIX` was set to a small script of ours
+that logged its pid, parent, process group, session, and arguments,
+then ran the command. Claude was asked to run `ls`, `sleep 4; echo
+bg-done` with `run_in_background`, and `(sleep 25; echo left >
+left.txt) & echo started`.
+
+- **Every command goes through our program:** the foreground one, the
+  background one (`run_in_background`), and the one with a plain `&`.
+  So do the hook commands of the user's own settings and plugins
+  (`SessionStart`, `Stop`, `SessionEnd`).
+- **The command comes as one argument:** the whole shell string,
+  Claude's own setup first (`source <snapshot> ... && eval '<command>'
+  < /dev/null && pwd -P >| <file>`). A prefix that runs its arguments
+  as a program (`exec "$@"`) fails with exit code 127 for every
+  command, and Claude only sees "Exit code 127" and retries. The prefix
+  must hand the string to bash (`exec /bin/bash -c "$1"`); the string
+  uses bash builtins (`source`, `shopt`).
+- **Our program is the start of the command's own session.** Its
+  parent is claude, and its pid = its process group = its session id.
+  So every process the command starts carries that session id, unless
+  it makes a new session itself.
+- **A job left with a plain `&` survived claude's exit** (as on
+  2026-12-07), and still carried the session id of our program's pid,
+  though its parent was no longer claude. So the leftover can be found
+  from what our program saw.
+- Not tested: whether the prefix also wraps Claude's other tools that
+  start processes (e.g. MCP servers, the `Monitor` tool), a job that
+  makes its own session (`setsid`), Windows, and macOS.
+
+## A background command that dies from outside (2026-12-14)
+
+Claude Code 2.1.346, headless (`-p`, prompt as argument, stream-json
+out, `--model haiku`), Linux (WSL2). Claude started `sleep 98; echo
+finished` with `run_in_background` and answered "started" at once. Then
+we sent SIGKILL from outside, after the first `result`.
+
+- **Claude noticed within 10 ms, and said so in three lines:**
+  `task_updated` (the status is inside `"patch"`: `{"status":"failed",
+  "end_time":...}`), `task_notification` (`"status":"failed"`, summary
+  "... failed with exit code 1"), and `background_tasks_changed` with
+  `"tasks":[]`. Then it woke by itself: a new `init`, a new task, and a
+  second `result` that reported the failure. It exited after that.
+- **`background_tasks_changed` carries the whole list** of what still
+  runs (`task_id`, `task_type` `local_bash`, `description`,
+  `start_time`), not a change. It came before `task_started` when the
+  command started, and after `task_notification` when it ended.
+- **Killing only the `sleep`, not the command's shell,** let the shell
+  go on to `echo finished`: Claude reported `"status":"completed"`,
+  exit code 0. A command counts as ended when its shell ends.
+- The exit code Claude reports for a command killed with SIGKILL is 1,
+  not 137.
+- Not tested: a command that is stopped (SIGSTOP) and never ends, a
+  background command that makes its own session, and what happens to
+  the list when Claude itself is killed.
+
+## Other roles on standard input (2026-12-15)
+
+Claude Code 2.1.347, headless (`-p`, stream-json in and out,
+`--verbose`, `--model haiku`), Linux (WSL2). One line on standard
+input, the text "Say only the word PINEAPPLE.", then end of input.
+
+| The line | Exit | Standard output | Standard error |
+|---|---|---|---|
+| `"type":"user"`, `"role":"user"` (the control) | 0 | `init`, an `assistant` turn, `result` "PINEAPPLE" | empty |
+| `"type":"user"`, `"role":"assistant"` | **1** | no `init` | `Error: Expected message role 'user', got 'assistant'` |
+| `"type":"assistant"`, `"role":"assistant"` | 0 | **no `init`, no `result`** | empty |
+| `"type":"system"`, `"role":"system"` | 0 | **no `init`, no `result`** | empty |
+
+- **Only `user` works.** A wrong role inside a `user` line is an error,
+  with exit 1. A line of another `type` is skipped with no word at all:
+  Claude does nothing, and exits 0 when its input ends.
+- So a wrong line from us can look like a normal end. Our `Send` writes
+  only `"type":"user"`, `"role":"user"`; an exit 0 with no `init` after
+  a message means the line was not taken.
+- In every run, the user's own SessionStart hook lines
+  (`system/hook_started`, `system/hook_response`) came first, before
+  anything else, as found before.
