@@ -90,6 +90,16 @@ step.
 2. **Detached supervisor (lab).** `send` starts `sliceflow agent
    supervise` detached; the supervisor starts Claude. The terminal can
    close. `process-ends-at-answer`.
+   Decided 2026-12-15 (the human): the supervisor runs in its own
+   session. `send` gives it two pipes: its standard output carries one
+   line, "started" or the start error, and its standard error carries
+   its own error output, which `send` shows if the supervisor fails
+   before that line (rule `tool-could-not-start`). After the line, the
+   supervisor's error output goes to `.git/sliceflow/supervisor.log`
+   (SD22). Claude is started through `internal/harness/proc` with
+   `Pdeathsig: SIGTERM`, and SIGTERM then SIGKILL after 10 s when the
+   supervisor ends (TD16). `send` has no time limit for the start
+   until chunk 5 adds the 30 s.
 3. **Records (lab).** `internal/agentstore`: the schema, agent numbers,
    messages, settings, process ids. `agent-database`, `agent-numbers`,
    `message-recorded`, `process-recorded`.
@@ -495,6 +505,28 @@ None
   the `result`; if a version stops sending it, the list stays empty and
   the input is closed at each answer, as before SD11 changed. A
   `result` with no list seen yet counts as empty.
+
+- **TD16.** How a tool's process ends with its supervisor, in
+  `internal/harness/proc`, for every harness (decided 2026-12-15, the
+  human). On Linux, the tool is started with `Pdeathsig: SIGTERM`, from
+  a goroutine that holds `runtime.LockOSThread` from before `Start`
+  until `Wait` returns. When the supervisor ends on purpose, or gets
+  SIGTERM, SIGINT, or SIGHUP, it sends the tool SIGTERM (`cmd.Cancel`),
+  and after 10 seconds Go kills it (`cmd.WaitDelay`).
+  Why: the OS does it, whatever the tool is, so it does not depend on
+  how a tool reacts to its input closing (measured only for Claude
+  Code). SIGTERM first lets the tool clean up; claude exits with code
+  143 within 0.7 s (measured 2026-12-02).
+  Not chosen: `Pdeathsig: SIGKILL`, because the tool could not clean
+  up; and waiting for Codex (0008), because the code is the same, in
+  the one helper every adapter uses.
+  Cost: when the supervisor is killed with SIGKILL, nobody is left to
+  send a second signal, so a tool that ignores SIGTERM runs on; SD21
+  then refuses a second process. `Pdeathsig` follows the thread that
+  started the tool, not the process (measured 2026-12-02), so a thread
+  that is not held kills the tool at a random moment. macOS and
+  Windows are owed (`docs/other-systems.md`); they build with a
+  fallback that does neither.
 
 ## Risks and rollout
 

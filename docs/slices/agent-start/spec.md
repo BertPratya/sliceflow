@@ -109,7 +109,11 @@ the tool has not started after 30 seconds, sliceflow stops it, prints
 sent.", and exits with code 1. If the tool ends before it has started
 for any other reason, sliceflow prints "Error: Claude Code could not
 start. Nothing was sent.", then "Claude Code said:" and the tool's own
-error output, each line indented two spaces, and exits with code 1. In
+error output, each line indented two spaces, and exits with code 1. If
+the agent's supervisor itself cannot start, sliceflow prints "Error:
+the agent's supervisor could not start. Nothing was sent.", then "It
+said:" and the supervisor's own error output, each line indented two
+spaces, if it wrote any, and exits with code 1. In
 each case a new agent is not kept, its number is not used up, and the
 settings given with the send are not kept.
 Check: e2e
@@ -798,13 +802,29 @@ Check: e2e
   Cost: an agent cannot move to another folder.
   Rule: agent-folder
 - **SD21.** When an agent's supervisor died but its tool still runs,
-  `agent send` refuses.
+  `agent send` refuses. On Linux, the tool is asked to end (SIGTERM)
+  the moment its supervisor dies, so this is rare there; a supervisor
+  that ends while its tool runs asks it to end the same way, and kills
+  it after 10 seconds (changed 2026-12-15, the human). Other systems
+  come later (`docs/other-systems.md`).
   Why: a second process would fork the conversation and lose messages
   with no error (measured, 2026-12-13).
   Not chosen: starting a new process, because of the fork.
   Cost: the user must wait for the tool to end, or end it by hand,
   until 0003c.
   Rule: agent-without-supervisor, show-supervisor-gone
+
+- **SD22.** Once the agent has started, its supervisor appends its own
+  error output to `.git/sliceflow/supervisor.log` (decided 2026-12-15,
+  the human). Before that, `agent send` shows it (rule
+  `tool-could-not-start`).
+  Why: a supervisor that crashes, e.g. with a Go panic, cannot write
+  its error to the database; the panic goes to its error output, which
+  has no terminal once `agent send` has returned. The folder is the one
+  of SD2: `git status` does not show it, and it is never committed.
+  Not chosen: no log, because a crash would leave no trace at all.
+  Cost: the file grows with each crash and is never trimmed in 0003a.
+  Rule: tool-could-not-start
 
 ## Open questions
 
