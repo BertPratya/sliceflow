@@ -57,10 +57,13 @@ Why this order:
 | 0001a | slice and events | create a slice (`sliceflow slice create`), with its branch, its worktree outside the repo (another folder can be chosen with the `worktree.dir` setting), and its spec from the built-in template; see it (`sliceflow slice status`, `sliceflow slice list`); the event log with its first event, `slice.created`, written under a file lock (on Windows too, with `LockFileEx`) | 1.13, 1.15, 2.1 |
 | 0001b | plan on base | plan a slice on its base branch, in your own checkout: `slice create` writes and commits only the slice's folder there, with no branch and no worktree; the base comes from `--from`, then the `sliceflow.base` setting, then `main`; `create` refuses when the checkout is not on the base; `slice status` and `slice list` read only your checkout, and warn about a log from another branch. Changes 0001a; added 2026-11-19 | 1.13, 1.15, 2.1 |
 | 0002 | spec | the state machine's engine; check a spec like a compiler (`sliceflow spec validate`); print its template (`sliceflow spec template`); see a slice's state and what comes next; set or change a slice's title and description (`sliceflow slice title` is the first command; the one for the description is settled in 0002), the first command that adds an event to an existing log. No approval yet: the spec, plan, and tasks are approved once, together, in 0004 | 1.4, 2.2 |
-| 0003 | agents | `sliceflow` starts and controls agents itself, Claude Code first. What is in it, and whether it is split into sub-slices, is designed again from the start (2026-12-11, the human: the first design and its code were removed) | 1.7, 1.8, 1.9 |
+| 0003a | agent message | send a message to an agent (Claude Code first): a new one, or an existing one by its id. Each agent is one session with at most one process; a supervisor per session owns that process, and every client (the CLI first; the browser, a lead agent, and sliceflow itself later) sends through the supervisor's local socket. Each message records where it came from. Group 0003, agents, split on 2026-12-11 and reframed on 2026-12-13 (the human) | 1.9 |
+| 0003b | agent watch | watch a running agent and talk to it from a web client, over WebSocket: `sliceflow serve`, on 127.0.0.1 with a token, is built here, and 0006 grows the same server into the dashboard (2026-12-11, the human) | 1.8, 1.9 |
+| 0003c | agent stop and list | stop a running agent; list the agents | 1.8, 1.9 |
+| 0003d | review agent | an agent reviews a spec and answers in JSON | 1.9 |
 | 0004 | plan | write the plan and tasks; an agent reviews them; approve the spec, plan, and tasks once, together, with the terminal prompt (the approval records `via`); the slice is ready to build; the preview checklist is built from the spec; `spec validate` reports a requirement or scenario number reused for something new after approval; the rules for changing an approved document | 1.6, 2.3 |
 | 0005 | the run | `sliceflow run` builds an approved plan, one task at a time: it makes the slice's branch and worktree the first time it starts (until then a slice has none, 0001b); worktrees reused, with setup; a commit per round, a `--no-ff` merge per task; checks, task review, fix rounds; `sliceflow stop`, continue, and retry of a failed task; "Needs you"; a reached rate limit pauses the run; `sliceflow diff` by state (the whole slice, one task, one review round, since an approval); settings per role in `sliceflow.yaml` (personal overrides in git config) | 1.8, 1.15, 2.4 |
-| 0006 | dashboard | `sliceflow serve`: every slice live in the browser, on 127.0.0.1 with a token: tasks, agent activity grouped by slice, usage, "Needs you", and the diff view (changed files, a colored diff, the comparison picker, from the same core as `sliceflow diff`) | 1.8 |
+| 0006 | dashboard | `sliceflow serve`, grown from the server of 0003b: every slice live in the browser, on 127.0.0.1 with a token: tasks, agent activity grouped by slice, usage, "Needs you", and the diff view (changed files, a colored diff, the comparison picker, from the same core as `sliceflow diff`) | 1.8 |
 | 0007 | web actions | stop, continue, and retry from the browser; approve or reject in the browser (`via: browser`), with the document and what changed; browser notifications; open a worktree in the editor (`sliceflow open`) | 1.6, 1.8, 2.4 |
 | 0008 | Codex | a second agent tool, through the Codex app server; proves the adapter shape; one tool can review what the other wrote; binding and the sandbox for Codex | 1.9 |
 | 0009a | cases and the lead | each stop goes to the right level: the case shape, routing by kind, the chat lead through `sliceflow wait`, the fallback lead (always on), and "blocked: needs the human" | 1.6, 1.7 |
@@ -79,28 +82,33 @@ on Linux first; the human then switches to a Windows machine.
 
 | # | Slice | What you can do after it | Design |
 |---|---|---|---|
-| 0015 | agents on Windows | the agent commands of 0003 work on Windows | 1.9 |
+| 0015 | agents on Windows | the agent commands of 0003a-0003d work on Windows | 1.9 |
 
 ### Timeline (decided 2026-12-06, the human)
 
-All of Part A in 16 weeks, from 2026-12-07 to 2027-03-28. This replaces
-the 12-week timeline of 2026-11-24, which ended on 2027-02-16. **The table
+All of Part A in 16 weeks, from 2026-12-14 to 2027-04-04. This replaces
+the 12-week timeline of 2026-11-24, which ended on 2027-02-16. Moved one
+week later on 2026-12-11 (the human): it began on 2026-12-07. 0003a
+starts on 2026-12-11; the days before week 1 are a bonus. **The table
 is the minimum pace, not a limit:** when a slice is done early, the next
 one starts at once.
 
 | Week | From | Slices |
 |---|---|---|
-| 1-4 | 2026-12-07 | 0003 agents, designed again (the weeks are split when its slices are known) |
-| 5 | 2027-01-04 | 0004 plan |
-| 6-7 | 2027-01-11 | 0005 the run |
-| 8 | 2027-01-25 | 0006 dashboard |
-| 9 | 2027-02-01 | 0007 web actions, 0012 configurable steps |
-| 10 | 2027-02-08 | 0008 Codex |
-| 11 | 2027-02-15 | 0009a cases and the lead, 0009b chats |
-| 12 | 2027-02-22 | 0010 reliability, 0013 budgets, cancel, cleanup |
-| 13 | 2027-03-01 | 0011a parallel tasks, 0011b stacking |
-| 14 | 2027-03-08 | 0014 first release |
-| 15-16 | 2027-03-15 | polish |
+| 1 | 2026-12-14 | 0003a agent message |
+| 2 | 2026-12-21 | 0003b agent watch |
+| 3 | 2026-12-28 | 0003c agent stop and list |
+| 4 | 2027-01-04 | 0003d review agent |
+| 5 | 2027-01-11 | 0004 plan |
+| 6-7 | 2027-01-18 | 0005 the run |
+| 8 | 2027-02-01 | 0006 dashboard |
+| 9 | 2027-02-08 | 0007 web actions, 0012 configurable steps |
+| 10 | 2027-02-15 | 0008 Codex |
+| 11 | 2027-02-22 | 0009a cases and the lead, 0009b chats |
+| 12 | 2027-03-01 | 0010 reliability, 0013 budgets, cancel, cleanup |
+| 13 | 2027-03-08 | 0011a parallel tasks, 0011b stacking |
+| 14 | 2027-03-15 | 0014 first release |
+| 15-16 | 2027-03-22 | polish |
 
 0015 (Windows) comes after this table.
 
@@ -140,7 +148,7 @@ Numbered when they are picked. No fixed order.
   done by hand with git. Agent commands on Windows come after it, in
   0015.
 - **0002 to 0004 make one planning phase with one approval.** 0002 ends
-  at a checked spec. 0003 adds the spec review by an agent. 0004 ends at
+  at a checked spec. 0003d adds the spec review by an agent. 0004 ends at
   the approval of the spec, plan, and tasks together.
 - **Windows last** (2026-12-06, the human). Native Windows has no
   sandbox for Claude Code (design 1.9), so from 0015 a run on Windows
