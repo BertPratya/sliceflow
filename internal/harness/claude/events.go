@@ -13,6 +13,8 @@ import (
 type outputLine struct {
 	Type    string `json:"type"`
 	Subtype string `json:"subtype"`
+	// State is set on a system line of subtype session_state_changed.
+	State string `json:"state"`
 }
 
 // knownTypes are the types of claude's output lines that this harness
@@ -41,13 +43,18 @@ var knownSystemSubtypes = map[string]bool{
 	"task_notification":        true,
 	"background_tasks_changed": true,
 	"status":                   true,
+	"session_state_changed":    true,
 }
 
 // normalize turns claude's output lines into normalized events, in
 // order, and closes events once lines is closed.
 //
 // A standard output line of type system and subtype init becomes
-// Started; a line of type result becomes Answered. A line this harness
+// Started; a line of type result becomes Answered. A system line of
+// subtype session_state_changed with the state idle becomes Idle. A
+// claude that writes no such line, e.g. an older one, writes its first
+// one before the first init, if at all: when none came before a result,
+// that result also becomes Idle, after Answered. A line this harness
 // does not expect becomes a Surprise, with the line itself: a line that
 // cannot be decoded (not JSON, not an object, or a type that is not a
 // string), one with no type, one whose type, or system subtype, is not
@@ -61,6 +68,7 @@ var knownSystemSubtypes = map[string]bool{
 func normalize(lines <-chan line, events chan<- harness.Event, errOut *tail) {
 	defer close(events)
 	started := false
+	reportsState := false
 	for l := range lines {
 		switch {
 		case l.pipe == fromHarness:
@@ -93,8 +101,16 @@ func normalize(lines <-chan line, events chan<- harness.Event, errOut *tail) {
 		case out.Type == "system" && out.Subtype == "init":
 			started = true
 			events <- harness.Event{Kind: harness.Started}
+		case out.Type == "system" && out.Subtype == "session_state_changed":
+			reportsState = true
+			if out.State == "idle" {
+				events <- harness.Event{Kind: harness.Idle}
+			}
 		case out.Type == "result":
 			events <- harness.Event{Kind: harness.Answered}
+			if !reportsState {
+				events <- harness.Event{Kind: harness.Idle}
+			}
 		}
 	}
 }

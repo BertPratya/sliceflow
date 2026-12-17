@@ -1621,3 +1621,76 @@ input, the text "Say only the word PINEAPPLE.", then end of input.
 - In every run, the user's own SessionStart hook lines
   (`system/hook_started`, `system/hook_response`) came first, before
   anything else, as found before.
+
+## Claude Code's variables, inherited by the agents it starts (2026-12-17)
+
+Probed with Claude Code 2.1.351, from a command run by its Bash tool.
+Only the names were read, never the values.
+
+- Claude Code sets 16 variables for the commands it runs: `CLAUDECODE`,
+  `CLAUDE_PID`, `CLAUDE_EFFORT`, `AI_AGENT`, `CLAUDE_PLUGIN_DATA`,
+  `CLAUDE_CODE_SESSION_ID`, `CLAUDE_CODE_BRIDGE_SESSION_ID`,
+  `CLAUDE_CODE_CHILD_SESSION`, `CLAUDE_CODE_CHILD_NOTES_DIR`,
+  `CLAUDE_CODE_MESSAGING_SOCKET`, `CLAUDE_CODE_MESSAGING_TOKEN`,
+  `CLAUDE_CODE_ENTRYPOINT`, `CLAUDE_CODE_EXECPATH`,
+  `CLAUDE_CODE_SESSION_ATTENDED`,
+  `CLAUDE_CODE_STARTER_READS_FOLDER_SETTINGS`, and
+  `CLAUDE_CODE_PERSONS_COREDUMP_FILTER`. A normal terminal has none of
+  them.
+- **`CLAUDE_CODE_SESSION_ID` is the running session's own id:** the
+  session file `~/.claude/projects/<folder>/<id>.jsonl` has that name.
+  `CLAUDE_CODE_BRIDGE_SESSION_ID` is a different id.
+- Nothing in sliceflow sets `cmd.Env`, so an agent started from inside
+  Claude Code (`agent send` run by its Bash tool) gets all 16, with the
+  parent's values. Its own session id comes from `--session-id`, so the
+  flag and `CLAUDE_CODE_SESSION_ID` disagree in the child.
+- **Confirmed: the child starts with all 16, with the parent's values.**
+  A `claude -p` started from the Bash tool (no message sent) was read
+  through `/proc/<pid>/environ`: every one of the 16 was the same as
+  the parent's, `CLAUDE_CODE_SESSION_ID` and the messaging token
+  included.
+- Not probed: what the child does with the parent's values, e.g. the
+  messaging token or `CLAUDE_EFFORT`, and which ones it overwrites for
+  its own commands (asking the child to run `env` needed a looser
+  permission mode in the child, which was not used). A run of `scripts/agenttry` from inside Claude Code
+  started and answered normally (plan Q2).
+
+## How other projects end `claude -p` (2026-12-17)
+
+Read from the source (shallow clones, 2026-12-17); nothing was run.
+
+- **Anthropic's Claude Agent SDK** (Python, which says it matches the
+  TypeScript SDK), `_internal/query.py` and
+  `_internal/transport/subprocess_cli.py`: stream-json on stdin. It
+  ends a run by closing stdin, then waits 5 s, then sends SIGTERM.
+  - It sets `CLAUDE_CODE_SDK_READS_SESSION_STATE=1`; the CLI then
+    sends `system/session_state_changed` lines (`running`,
+    `requires_action`, `idle`). `idle` after a `result` means no
+    further turn is owed: the SDK closes stdin then.
+  - For a CLI that sends no state, it ends at a `result` with no
+    agent task in flight (`task_started` with `task_type`
+    `local_agent` or `local_workflow`, until `task_notification` or a
+    terminal `task_updated`).
+  - It does **not** use `background_tasks_changed`, on purpose: a
+    background shell (a dev server, `tail -f`) may never end, so
+    waiting for an empty list would keep the CLI alive forever; and
+    the list misses a subagent that starts in the foreground.
+  - After stdin closes, the CLI itself waits for background work, up
+    to `CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS` (default 600000, 10
+    minutes).
+- **Zed's claude-code-acp** uses the SDK, and reads the end of a turn
+  from `session_state_changed` `idle`.
+- **vibe-kanban** (`crates/executors/src/executors/claude/`):
+  stream-json on stdin; stops reading at the first `result`, and the
+  process is killed when dropped.
+- **opcode** and **crystal**: the prompt as an argument (`-p
+  "<prompt>"`); claude ends by itself after the run.
+- **Probed with Claude Code 2.1.351** (2026-12-17; Haiku, one message,
+  no tools, stdin kept open, the parent session's variables removed):
+  with `CLAUDE_CODE_SDK_READS_SESSION_STATE=1`, the lines were
+  `hook_started`, `hook_response`, **`session_state_changed`
+  `running`**, `init`, `assistant`, `rate_limit_event`, `result`,
+  **`session_state_changed` `idle`**; claude then waited for more
+  input. Without the variable, the same lines with no
+  `session_state_changed`. The `state` field holds the state. Not
+  probed: the lines with a background command running.

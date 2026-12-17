@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/BertPratya/sliceflow/internal/harness"
+	"github.com/BertPratya/sliceflow/internal/harness/proc"
 )
 
 // drainTime is how long the output may stay open after claude's process
@@ -52,6 +53,15 @@ func (Claude) Name() string {
 // drainTime after the process has ended, the session closes its read
 // ends itself, and reports a Surprise.
 //
+// Claude starts with this program's environment, without the variables
+// a running Claude Code session sets for its own commands (see
+// toolEnv), with the variable that makes it report its state (see
+// readSessionState), and with opts.Env added.
+//
+// Claude cannot outlive this program: when the program dies, claude
+// gets SIGTERM. When ctx ends, claude gets SIGTERM, and SIGKILL if it
+// is still running 10 seconds later.
+//
 // Its error wraps harness.ErrNotFound when claude is not installed, or
 // not on the path; otherwise it says why claude could not be run.
 func (Claude) Start(ctx context.Context, opts harness.StartOptions) (harness.Session, error) {
@@ -60,6 +70,7 @@ func (Claude) Start(ctx context.Context, opts harness.StartOptions) (harness.Ses
 		args = append(args, "--session-id", opts.SessionID)
 	}
 	cmd := exec.CommandContext(ctx, "claude", args...)
+	cmd.Env = toolEnv(os.Environ(), append([]string{readSessionState}, opts.Env...))
 
 	outR, outW, err := os.Pipe()
 	if err != nil {
@@ -79,7 +90,8 @@ func (Claude) Start(ctx context.Context, opts harness.StartOptions) (harness.Ses
 		return nil, err
 	}
 
-	if err := cmd.Start(); err != nil {
+	done, err := proc.Start(cmd)
+	if err != nil {
 		closeAllPipes(errW, errR, agentStdin, outW, outR)
 		if errors.Is(err, exec.ErrNotFound) {
 			return nil, fmt.Errorf("%w: %w", harness.ErrNotFound, err)
@@ -94,7 +106,7 @@ func (Claude) Start(ctx context.Context, opts harness.StartOptions) (harness.Ses
 		errOut: &tail{max: maxErrorOutput},
 	}
 	go func() {
-		s.exitErr = cmd.Wait()
+		s.exitErr = <-done
 		close(s.exited)
 	}()
 
@@ -190,9 +202,9 @@ func (s *session) Events() <-chan harness.Event {
 	return s.events
 }
 
-// CloseInput closes claude's standard input, so claude ends once its
-// work is done.
-func (s *session) CloseInput() error {
+// Finish closes claude's standard input, so claude ends once its work
+// is done; it first waits for background work, for up to 10 minutes.
+func (s *session) Finish() error {
 	return s.stdin.Close()
 }
 

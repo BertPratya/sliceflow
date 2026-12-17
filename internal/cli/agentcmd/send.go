@@ -14,25 +14,41 @@ import (
 )
 
 // runSend gives the message to a new agent, with the default tool. It
-// prints that the message was sent once the tool has started its work,
-// then waits until the agent has answered and its tool has ended.
+// starts the agent's supervisor, which works on the message in the
+// background, and prints that the message was sent, without waiting
+// for the agent's work.
 func runSend(ctx context.Context, in command.Input, stdout, stderr io.Writer) int {
-	tool := agents.Harnesses()[0]
-	opts := harness.StartOptions{SessionID: uuid.NewV4().String()}
-	agent, err := agents.StartNew(ctx, tool, opts, in.Args["message"])
-	if err != nil {
-		printStartError(stderr, tool.Name(), err)
+	sessionID := uuid.NewV4().String()
+	err := agents.StartSupervisor(sessionID, in.Args["message"])
+	var supervisorErr *agents.SupervisorError
+	switch {
+	case errors.As(err, &supervisorErr):
+		printSupervisorError(stderr, supervisorErr)
+		return 1
+	case err != nil:
+		// The supervisor reported why the tool did not start.
+		printStartError(stderr, agents.Harnesses()[0].Name(), err)
 		return 1
 	}
-	fmt.Fprintf(stdout, "Sent to new agent %d (%s).\n", agent.Number, agent.Tool)
-	fmt.Fprintf(stdout, "See it with: sliceflow agent show %d\n", agent.Number)
 
-	// For now sliceflow itself waits for the agent's work. Later its
-	// supervisor waits, and send returns here. Once the tool has
-	// started, how it ends is not this command's result: agent show
-	// reports it, as the agent's last error.
-	_ = agent.Finish()
+	// Not yet real: the number is always 1, and the tool always the
+	// first harness, until the supervisor reports them.
+	fmt.Fprintf(stdout, "Sent to new agent %d (%s).\n", 1, agents.Harnesses()[0].Name())
+	fmt.Fprintf(stdout, "See it with: sliceflow agent show %d\n", 1)
 	return 0
+}
+
+// printSupervisorError prints that the agent's supervisor did not
+// start, then its own error output, if it wrote any; else the system's
+// own words, e.g. when it could not be run.
+func printSupervisorError(stderr io.Writer, err *agents.SupervisorError) {
+	fmt.Fprintln(stderr, "Error: the agent's supervisor could not start. Nothing was sent.")
+	if output := strings.TrimRight(err.Output, "\n"); output != "" {
+		fmt.Fprintln(stderr, "It said:")
+		printIndented(stderr, output)
+		return
+	}
+	printIndented(stderr, err.Err.Error())
 }
 
 // printStartError prints why the tool named tool did not start.

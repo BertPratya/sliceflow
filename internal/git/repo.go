@@ -16,15 +16,24 @@ import (
 // or when .git is not inside the repo's folder, that is not the repo's
 // folder (see the backlog).
 func RepoRoot(ctx context.Context, dir string) (string, error) {
-	result, err := run(ctx, dir, "rev-parse", "--path-format=absolute", "--git-common-dir")
-
+	common, err := CommonDir(ctx, dir)
 	if err != nil {
 		return "", err
 	}
+	return filepath.Dir(common), nil
+}
 
-	path := strings.TrimSpace(result)
-	repoRoot := filepath.Dir(path)
-	return repoRoot, nil
+// CommonDir returns the absolute path of the repo's shared .git folder,
+// for the repo that dir is in, from any subfolder of it and from inside
+// any of its worktrees: every worktree gets the same folder. A failure
+// is returned as it is: ErrNotFound when git cannot be run, or a *Error,
+// e.g. with exit code 128 outside a repo.
+func CommonDir(ctx context.Context, dir string) (string, error) {
+	result, err := run(ctx, dir, "rev-parse", "--path-format=absolute", "--git-common-dir")
+	if err != nil {
+		return "", err
+	}
+	return strings.TrimSpace(result), nil
 }
 
 // CheckoutTop returns the top folder of the checkout that dir is in: the

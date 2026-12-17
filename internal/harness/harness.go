@@ -29,6 +29,11 @@ type StartOptions struct {
 	// UUID, new for each session. A tool that cannot take an id of
 	// ours chooses its own.
 	SessionID string
+	// Env holds environment variables to add for the tool, each as
+	// NAME=value, e.g. to tell an agent who started it. The tool also
+	// gets the caller's own environment, without what the harness takes
+	// out; a name in Env replaces the caller's value.
+	Env []string
 }
 
 // Session is one running process of a tool.
@@ -38,9 +43,9 @@ type Session interface {
 	// Events gives what the tool reports, in order. The channel is
 	// closed after the last event, once the tool's output has ended.
 	Events() <-chan Event
-	// CloseInput tells the tool that no more messages will come, so it
-	// ends by itself when its work is done.
-	CloseInput() error
+	// Finish tells the tool that no more messages will come, so it ends
+	// by itself, in its own way, once its work is done.
+	Finish() error
 	// Wait waits until the tool's process has ended, and returns how it
 	// ended: nil for a normal end. It may be called more than once.
 	Wait() error
@@ -74,6 +79,10 @@ const (
 	// session goes on. It is for the developers of sliceflow, to update
 	// the harness.
 	Surprise
+	// Idle: the tool has answered, and owes no further turn: it waits
+	// for a new message. Work it started may still run, e.g. a command
+	// in the background that it does not wait for.
+	Idle
 )
 
 // Event is one thing a tool reports, in sliceflow's normalized form.

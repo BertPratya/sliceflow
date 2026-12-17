@@ -268,8 +268,8 @@ the human):
 - On that session: **send** a message, a stream of **normalized events**,
   **finish** (let the tool end by itself once its work is done), change
   a setting while it runs, and **wait** for the end.
-- An event that says the tool has answered **and nothing it started
-  still runs**. The supervisor decides when to end the tool; the
+- An event that says the tool has answered **and owes no further
+  turn** (`Idle`). The supervisor decides when to end the tool; the
   harness decides how, and how it knows what still runs (TD15). A
   harness that cannot know does not list this in its capabilities, and
   the supervisor then keeps its process after each answer.
@@ -485,26 +485,29 @@ None
   happened: its commands never get its standard output.
 
 - **TD15.** How Claude Code ends after an answer (SD11, rule
-  `process-ends-at-answer`): the adapter keeps the last list of
-  background commands, from each `background_tasks_changed` line, which
-  carries the whole list. On a `result` when that list is empty, it
-  reports "answered, nothing running", and finish closes Claude's
-  standard input; Claude then handles what it already got, and exits
-  by itself. While the list is not empty, nothing is closed. A command
-  that ends, in any way, makes Claude go on by itself (a new `init`,
-  then a new `result`), so the check runs again (decided 2026-12-15,
-  the human).
-  Why: measured with Claude Code 2.1.346 (2026-12-13, 2026-12-14):
-  closing stdin ends it without losing messages, and the list is
-  reported within 10 ms of a change, also for a command killed from
-  outside. The spec says only what the user sees, so another tool,
-  e.g. Codex in 0008, can end in its own way.
-  Not chosen: the supervisor reading Claude's lines itself, because the
-  supervisor must not know any tool's format.
-  Cost: the adapter depends on `background_tasks_changed` coming before
-  the `result`; if a version stops sending it, the list stays empty and
-  the input is closed at each answer, as before SD11 changed. A
-  `result` with no list seen yet counts as empty.
+  `process-ends-at-answer`). Decided 2026-12-17 (the human), replacing
+  the decision of 2026-12-15: the adapter sets
+  `CLAUDE_CODE_SDK_READS_SESSION_STATE=1`, and Claude then writes a
+  `system/session_state_changed` line: `running` before a turn, `idle`
+  once it has answered and owes no further turn. `idle` becomes the
+  normalized event `Idle`; the supervisor waits for `Idle`, then calls
+  `Finish`, which for Claude closes its standard input. A Claude that
+  writes no state line (it would write the first one before the first
+  `init`) gets `Idle` right after each `result`.
+  Why: Claude itself says when it is done. Anthropic's Agent SDK and
+  Zed's adapter use the same line (read 2026-12-17); Claude Code
+  2.1.351 writes it when the variable is set (probed 2026-12-17). After
+  its input closes, Claude still waits for background work, for up to
+  10 minutes, so closing it does not cut off a command still running.
+  Not chosen: waiting for `background_tasks_changed` to list nothing
+  (the decision of 2026-12-15), because a background command that
+  never ends, e.g. a dev server, would keep Claude alive forever, and
+  the list misses a subagent that starts in the foreground; the SDK
+  does not use it for these reasons. And the supervisor reading
+  Claude's lines itself, because it must not know any tool's format.
+  Cost: `idle` may come while a background shell command still runs;
+  Claude then ends it after its own wait (backlog). Not yet probed with
+  a background command running.
 
 - **TD16.** How a tool's process ends with its supervisor, in
   `internal/harness/proc`, for every harness (decided 2026-12-15, the
@@ -550,3 +553,23 @@ None
   (key names and types), or also its values, which may hold the user's
   code and messages? Open (the human, 2026-12-14: decided later). It
   blocks only the chunk that writes the table, not chunks 1 and 2.
+
+- **Q2.** Which of the caller's environment variables reach the agent
+  tool? When an agent (e.g. the lead in Claude Code) runs `agent send`,
+  the new tool inherits its environment, e.g. `CLAUDECODE`,
+  `CLAUDE_CODE_SESSION_ID`, and a messaging token. A real run of
+  `scripts/agenttry` from inside Claude Code started and answered, so
+  they do not break the start; what Claude does with them is not
+  probed. Settle it in chunk 2, with the environment field of the
+  harness's start options (found 2026-12-17).
+  **Decided 2026-12-17 (the human):** the tool starts as it would from
+  a terminal. The Claude harness leaves out the 16 variables a running
+  Claude Code session sets for its own commands (its ids, its process,
+  its messaging token); every other variable is kept, and
+  `StartOptions.Env` adds sliceflow's own. Why: a child started from
+  inside a session was probed, and gets all 16 with the parent's values
+  (`docs/research/claude-code-headless.md`); a run from a terminal has
+  none, and is the tested case. Claude Code then makes its own for the
+  commands it runs. Not chosen: passing them all, whose effect is
+  unknown; and passing only a short allowed list, which would drop
+  users' keys, proxies, and settings.

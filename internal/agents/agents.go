@@ -35,10 +35,12 @@ func StartNew(ctx context.Context, h harness.Harness, opts harness.StartOptions,
 	if sendErr != nil {
 		// The tool most likely ended already. If not, with its input
 		// closed it ends by itself, so the loop below ends too.
-		session.CloseInput()
+		session.Finish()
 	}
 	for event := range session.Events() {
 		if event.Kind == harness.Started && sendErr == nil {
+			// Not yet a real number: every agent is 1 until agents
+			// are recorded, and the records count them.
 			return &Agent{Number: 1, Tool: h.Name(), session: session}, nil
 		}
 	}
@@ -68,13 +70,14 @@ func (e *StartError) Error() string {
 
 func (e *StartError) Unwrap() error { return e.Err }
 
-// Finish waits until the agent has answered, then closes the tool's
-// input, and waits until the tool's process has ended. It returns how
-// the process ended: nil for a normal end.
+// Finish waits until the agent is idle: it has answered, and owes no
+// further turn. Then it lets the tool end in its own way, and waits
+// until the tool's process has ended. It returns how the process ended:
+// nil for a normal end.
 func (a *Agent) Finish() error {
 	for event := range a.session.Events() {
-		if event.Kind == harness.Answered {
-			if err := a.session.CloseInput(); err != nil {
+		if event.Kind == harness.Idle {
+			if err := a.session.Finish(); err != nil {
 				return err
 			}
 		}

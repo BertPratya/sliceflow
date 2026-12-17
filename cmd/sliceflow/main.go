@@ -21,8 +21,9 @@ func main() {
 // run runs the command the user typed, and returns the exit code for the
 // program: the command's own code, or 1 when sliceflow crashes. A crash
 // is reported on stderr the way Go reports it, with the panic and the
-// stack trace. Ctrl+C and SIGTERM cancel the context that the command
-// gets, which stops a running git.
+// stack trace. Ctrl+C, SIGTERM, and SIGHUP (e.g. the terminal closing)
+// cancel the context that the command gets, which stops a running git
+// or agent tool.
 func run() (exitCode int) {
 	defer func() {
 		if r := recover(); r != nil {
@@ -35,6 +36,7 @@ func run() (exitCode int) {
 		context.Background(),
 		os.Interrupt,
 		syscall.SIGTERM,
+		syscall.SIGHUP,
 	)
 	defer stop()
 

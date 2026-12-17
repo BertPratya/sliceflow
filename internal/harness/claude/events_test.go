@@ -19,6 +19,38 @@ func TestNormalize(t *testing.T) {
 		want []harness.Event
 	}{
 		{
+			name: "with state lines, idle comes from the idle line",
+			in: []line{
+				out(`{"type":"system","subtype":"session_state_changed","state":"running"}`),
+				out(`{"type":"system","subtype":"init","session_id":"x"}`),
+				out(`{"type":"result","subtype":"success","is_error":false}`),
+				out(`{"type":"system","subtype":"session_state_changed","state":"idle"}`),
+			},
+			want: []harness.Event{
+				{Kind: harness.Started},
+				{Kind: harness.Answered},
+				{Kind: harness.Idle},
+			},
+		},
+		{
+			name: "with state lines, a result while running is not idle",
+			in: []line{
+				out(`{"type":"system","subtype":"session_state_changed","state":"running"}`),
+				out(`{"type":"system","subtype":"init","session_id":"x"}`),
+				out(`{"type":"result","subtype":"success","is_error":false}`),
+				out(`{"type":"system","subtype":"init","session_id":"x"}`),
+				out(`{"type":"result","subtype":"success","is_error":false}`),
+				out(`{"type":"system","subtype":"session_state_changed","state":"idle"}`),
+			},
+			want: []harness.Event{
+				{Kind: harness.Started},
+				{Kind: harness.Answered},
+				{Kind: harness.Started},
+				{Kind: harness.Answered},
+				{Kind: harness.Idle},
+			},
+		},
+		{
 			name: "init starts, result answers",
 			in: []line{
 				out(`{"type":"system","subtype":"init","session_id":"x"}`),
@@ -28,6 +60,7 @@ func TestNormalize(t *testing.T) {
 			want: []harness.Event{
 				{Kind: harness.Started},
 				{Kind: harness.Answered},
+				{Kind: harness.Idle},
 			},
 		},
 		{
@@ -58,6 +91,7 @@ func TestNormalize(t *testing.T) {
 			want: []harness.Event{
 				{Kind: harness.Surprise, Reason: "unknown type new_thing", Line: `{"type":"new_thing","x":1}`},
 				{Kind: harness.Answered},
+				{Kind: harness.Idle},
 			},
 		},
 		{
@@ -89,6 +123,7 @@ func TestNormalize(t *testing.T) {
 				{Kind: harness.Surprise, Reason: "standard output line over 1048576 bytes, skipped; its start is kept", Line: `{"type":"assist`},
 				{Kind: harness.Surprise, Reason: "standard error line over 1048576 bytes, skipped; its start is kept", Line: `aaaa`},
 				{Kind: harness.Answered},
+				{Kind: harness.Idle},
 			},
 		},
 		{

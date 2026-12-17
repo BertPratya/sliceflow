@@ -189,3 +189,17 @@ func wantSamePath(t *testing.T, got, want string) {
 		t.Errorf("the path is %q, want %q", got, real)
 	}
 }
+
+// From inside a worktree, CommonDir returns the main repo's .git folder,
+// the same folder as from the main repo.
+func TestCommonDirFromAWorktree(t *testing.T) {
+	repo := newRepoWithCommit(t)
+	worktree := filepath.Join(t.TempDir(), "login")
+	gitIn(t, repo, "worktree", "add", "--quiet", "-b", "slice/login", worktree)
+
+	got, err := CommonDir(context.Background(), worktree)
+	if err != nil {
+		t.Fatalf("CommonDir returned the error %v, want none", err)
+	}
+	wantSamePath(t, got, filepath.Join(repo, ".git"))
+}

@@ -39,6 +39,20 @@ Options:
   -h, --help  Show this help.
 `
 
+// wantAgentHelp is the help of the group agent, word for word. The
+// hidden command supervise is not in it.
+const wantAgentHelp = `Send messages to coding agents, and show them.
+
+Usage:
+  sliceflow agent <command> [options]
+
+Commands:
+  send <message>  Send a message to an agent
+
+Options:
+  -h, --help  Show this help.
+`
+
 // wantCreateHelp is the help of slice create, word for word.
 const wantCreateHelp = `Make a new slice on the base branch: a spec and an event log, in one commit.
 
@@ -101,6 +115,7 @@ func TestRunRouting(t *testing.T) {
 		{"slice alone", []string{"slice"}, 0, wantSliceHelp, ""},
 		{"slice --help", []string{"slice", "--help"}, 0, wantSliceHelp, ""},
 		{"slice -h", []string{"slice", "-h"}, 0, wantSliceHelp, ""},
+		{"agent --help leaves out supervise", []string{"agent", "--help"}, 0, wantAgentHelp, ""},
 
 		// The help of a command. --help may come after the name,
 		// because it comes before any error.

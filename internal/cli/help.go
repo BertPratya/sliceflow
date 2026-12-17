@@ -36,11 +36,14 @@ func guideText(registry CommandRegistry) string {
 // groupHelpText returns the help of the group name, e.g. what
 // sliceflow slice --help shows: the group's description, its usage line,
 // one line for each of its commands in alphabetical order, with their
-// arguments, and the help option.
+// arguments, and the help option. Hidden commands are left out.
 func groupHelpText(name string, group command.Group) string {
 	var rows []row
 	for _, actionName := range slices.Sorted(maps.Keys(group.Actions)) {
 		action := group.Actions[actionName]
+		if action.Hidden {
+			continue
+		}
 		rows = append(rows, row{actionName + argsUsage(action.Args), action.Description})
 	}
 

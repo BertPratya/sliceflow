@@ -17,10 +17,12 @@ type Group struct {
 
 // Action is one command of a group: its descriptions for the help, its
 // arguments and options, and the function that runs it. Run returns the
-// exit code.
+// exit code. A Hidden command runs like any other, but the group's help
+// does not list it: sliceflow runs it itself, people do not.
 type Action struct {
 	Description     string
 	LongDescription string
+	Hidden          bool
 	Args            []Arg
 	Options         map[string]Option
 	Run             func(ctx context.Context, in Input, stdout, stderr io.Writer) int
